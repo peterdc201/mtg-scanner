@@ -1,0 +1,10 @@
+opencv-python>=4.8
+pygrabber>=0.2; sys_platform == "win32"   # webcam names on Windows
+numpy>=1.24
+pillow>=10.0
+requests>=2.31
+customtkinter>=5.2
+
+# Optional readers:
+# pytesseract>=0.3.10   # offline OCR (also needs the Tesseract program installed)
+# anthropic>=0.80       # only for --reader claude (sends photos to Anthropic)

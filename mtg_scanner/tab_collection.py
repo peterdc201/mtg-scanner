@@ -1,0 +1,429 @@
+"""Collection tab: binders, searchable card table, card preview."""
+from __future__ import annotations
+
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from . import theme as T
+from .cardview import CardView
+from .collection import CONDITIONS, MAIN_BINDER, row_to_card
+from .tags import ALL_TAGS
+
+ALL = "All binders"
+ANY_TAG = "Any tag"
+NEW_BINDER = "+ New binder…"
+
+
+class CollectionTab(ctk.CTkFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.col = app.collection
+        self.binder_ids: dict[str, int | None] = {ALL: None}
+        self.binder = tk.StringVar(value=ALL)
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        main = T.panel(self)
+        main.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        side = T.panel(self, width=300)
+        side.grid(row=0, column=1, sticky="ns")
+        side.pack_propagate(False)
+
+        body = ctk.CTkFrame(main, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=18, pady=18)
+
+        # Binder bar
+        bar = ctk.CTkFrame(body, fg_color="transparent")
+        bar.pack(fill="x")
+        self.binder_title = T.title(bar, "Binders")
+        self.binder_title.pack(side="left", padx=(0, 14))
+        self.binder_bar = T.segmented(bar, [ALL], self.binder, command=lambda _: self.refresh(), height=34)
+        self.binder_bar.pack(side="left")
+        self.toast = ctk.CTkLabel(bar, text="", font=T.F(12, "bold"), text_color=T.OK)
+        self.toast.pack(side="left", padx=14)
+        T.button(bar, "Delete", self.delete_binder, danger=True, width=70).pack(side="right")
+        T.button(bar, "Rename", self.rename_binder, width=76).pack(side="right", padx=6)
+        T.button(bar, "+ New binder", self.new_binder, primary=True, width=110).pack(side="right")
+
+        stats = ctk.CTkFrame(body, fg_color="transparent")
+        stats.pack(fill="x", pady=(16, 0))
+        self.tiles = T.stat_row(stats, [("total", "Cards", T.TEXT), ("uniq", "Unique cards", T.TEXT),
+                                        ("value", "Est. value", T.OK), ("decks", "Reserved by decks", T.BUSY)])
+
+        tools = ctk.CTkFrame(body, fg_color="transparent")
+        tools.pack(fill="x", pady=(14, 8))
+        self.search = T.entry(tools, "Search name, set or type…")
+        self.search.pack(side="left", fill="x", expand=True)
+        self.search.bind("<KeyRelease>", lambda e: self.refresh())
+        T.section(tools, "Tag").pack(side="left", padx=(14, 6))
+        self.tag = tk.StringVar(value=ANY_TAG)
+        self.tag_menu = T.option_menu(tools, [ANY_TAG, *ALL_TAGS], self.tag,
+                                      command=lambda _: self.refresh(), width=150)
+        self.tag_menu.pack(side="left")
+        T.section(tools, "Sort").pack(side="left", padx=(14, 6))
+        self.sort = tk.StringVar(value="name")
+        T.option_menu(tools, ["name", "added", "set", "value", "color", "type"], self.sort,
+                      command=lambda _: self.refresh(), width=110).pack(side="left")
+
+        self.table = T.Table(body, [
+            ("qty", "QTY", 44, "center", False), ("name", "NAME", 200, "w", True),
+            ("type", "TYPE", 170, "w", True), ("set", "SET", 52, "center", False),
+            ("num", "#", 48, "center", False), ("foil", "FOIL", 44, "center", False),
+            ("cond", "COND", 54, "center", False), ("binder", "BINDER", 100, "w", False),
+            ("decks", "IN DECKS", 84, "center", False), ("price", "USD", 66, "e", False)], multi=True)
+        self.table.pack(fill="both", expand=True)
+        self.table.on_select(self.on_select)
+        tree = self.table.tree
+        tree.bind("<Delete>", lambda e: self.remove())
+        # right-click (on a Mac also two-finger click / Ctrl-click)
+        for seq in ("<Button-3>", *(("<Button-2>", "<Control-Button-1>") if sys.platform == "darwin" else ())):
+            tree.bind(seq, self._context_menu)
+        # drag selected cards onto a binder tab to move them there
+        tree.bind("<ButtonPress-1>", self._drag_start, add=True)
+        tree.bind("<B1-Motion>", self._drag_motion, add=True)
+        tree.bind("<ButtonRelease-1>", self._drag_end, add=True)
+        self._drag = None
+        self._toast_job = None
+
+        actions = ctk.CTkFrame(body, fg_color="transparent")
+        actions.pack(fill="x", pady=(12, 0))
+        T.button(actions, "−", lambda: self.bump(-1), width=40).pack(side="left")
+        T.button(actions, "+", lambda: self.bump(1), width=40).pack(side="left", padx=6)
+        T.button(actions, "Move to binder…", self.move, width=130).pack(side="left")
+        self.cond = tk.StringVar(value="NM")
+        T.segmented(actions, CONDITIONS, self.cond, command=self.set_condition, height=36).pack(side="left", padx=6)
+        T.button(actions, "Remove", self.remove, danger=True, width=80).pack(side="left")
+        T.button(actions, "Export CSV", self.export_csv, width=100).pack(side="right")
+        T.button(actions, "Update prices", self.update_prices, width=120).pack(side="right", padx=6)
+        T.button(actions, "Re-check tags", self.retag, width=110).pack(side="right")
+
+        sbody = ctk.CTkFrame(side, fg_color="transparent")
+        sbody.pack(fill="both", expand=True, padx=18, pady=18)
+        self.preview = CardView(sbody, app.scryfall, image_size=(250, 348), tags_for=app.tags_for,
+                                remember_back=app.collection.set_back_image)
+        self.preview.pack(fill="both", expand=True)
+
+    # ---------------------------------------------------------------- data
+    def current_binder(self) -> int | None:
+        return self.binder_ids.get(self.binder.get())
+
+    def refresh(self) -> None:
+        binders = self.col.binders()
+        self.binder_ids = {ALL: None, **{b["name"]: b["id"] for b in binders}}
+        if self.binder.get() not in self.binder_ids:
+            self.binder.set(ALL)
+        self.binder_bar.configure(values=list(self.binder_ids))
+        self.binder_bar.set(self.binder.get())
+
+        bid = self.current_binder()
+        keep = self.table.selected()
+        self.table.clear()
+        tag = None if self.tag.get() == ANY_TAG else self.tag.get().split("  (")[0]
+        counts = dict(self.col.tag_counts(bid))
+        self.tag_menu.configure(values=[ANY_TAG] + [f"{t}  ({counts[t]})" if t in counts else t for t in ALL_TAGS])
+        for r in self.col.list(self.search.get().strip(), self.sort.get(), bid, tag):
+            price = f"{r['unit_price']:.2f}" if r["unit_price"] is not None else "—"
+            in_decks = r["in_decks"] or 0
+            self.table.add(r["id"], (r["quantity"], r["name"], r["type_line"] or "", r["set_code"],
+                                     r["collector_number"], "✦" if r["foil"] else "", r["condition"],
+                                     r["binder"], in_decks or "", price),
+                           )
+        if keep:
+            self.table.select(keep)
+        uniq, total, value = self.col.totals(bid)
+        self.tiles["total"].set(f"{total:,}")
+        self.tiles["uniq"].set(f"{uniq:,}")
+        self.tiles["value"].set(f"${value:,.2f}")
+        self.tiles["decks"].set(f"{self.col.reserved_total():,}")
+
+    def _selected_row(self):
+        iid = self.table.selected()
+        return self.col.get(int(iid)) if iid else None
+
+    def _selected_rows(self) -> list:
+        rows = [self.col.get(int(i)) for i in self.table.selected_all()]
+        return [r for r in rows if r]
+
+    def on_select(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        row = rows[0]
+        self.cond.set(row["condition"])
+        if len(rows) > 1:
+            copies = sum(r["quantity"] for r in rows)
+            note = f"{len(rows)} cards selected ({copies} copies). Drag them onto a binder tab, or right-click."
+        else:
+            binder = next((b["name"] for b in self.col.binders() if b["id"] == row["binder_id"]), "")
+            note = f"In binder: {binder}"
+        self.preview.show(row_to_card(row), note)
+
+    def _flash(self, text: str, error: bool = False) -> None:
+        """Short confirmation under the table."""
+        self.toast.configure(text=text, text_color=T.ERROR if error else T.OK)
+        if self._toast_job:
+            self.after_cancel(self._toast_job)
+        self._toast_job = self.after(4000, lambda: self.toast.configure(text=""))
+
+    # ------------------------------------------------------------- actions
+    def bump(self, delta: int) -> None:
+        row = self._selected_row()
+        if row:
+            self.col.change_quantity(row["id"], delta)
+            self.app.data_changed()
+
+    def remove(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            return
+        what = (f"all {rows[0]['quantity']}× {rows[0]['name']}" if len(rows) == 1
+                else f"these {len(rows)} cards ({sum(r['quantity'] for r in rows)} copies)")
+        if messagebox.askyesno("Remove", f"Remove {what} from your collection?"):
+            for r in rows:
+                self.col.delete(r["id"])
+            self.preview.clear()
+            self.app.data_changed()
+
+    def set_condition(self, cond: str) -> None:
+        changed = False
+        for row in self._selected_rows():
+            if row["condition"] != cond:
+                self.col.set_condition(row["id"], cond)
+                changed = True
+        if changed:
+            self.app.data_changed()
+
+    # --------------------------------------------------------------- moving
+    def _targets(self, rows) -> list[tuple[int, str]]:
+        """Binders the selected cards can go to (all but the one they're all already in)."""
+        here = {r["binder_id"] for r in rows}
+        return [(b["id"], b["name"]) for b in self.col.binders() if not (len(here) == 1 and b["id"] in here)]
+
+    def move(self) -> None:
+        rows = self._selected_rows()
+        if not rows:
+            messagebox.showinfo("Move", "Select one or more cards first (Ctrl- or Shift-click to pick several).")
+            return
+        targets = self._targets(rows)
+        options = [name for _, name in targets] + [NEW_BINDER]
+        if len(rows) == 1:
+            row = rows[0]
+            res = T.form_dialog(self.app.root, f"Move {row['name']}", [
+                {"key": "binder", "label": "To binder", "kind": "choice", "options": options},
+                {"key": "qty", "label": f"How many (you have {row['quantity']})", "kind": "number",
+                 "default": row["quantity"]}], ok_text="Move")
+            if res:
+                self.move_to(rows, res["binder"], max(1, min(res["qty"], row["quantity"])))
+        else:
+            copies = sum(r["quantity"] for r in rows)
+            res = T.form_dialog(self.app.root, f"Move {len(rows)} cards", [
+                {"key": "binder", "label": f"Move all {copies} copies to", "kind": "choice", "options": options}],
+                ok_text="Move")
+            if res:
+                self.move_to(rows, res["binder"])
+
+    def move_to(self, rows, binder_name: str, quantity: int | None = None) -> None:
+        """Move the rows (all copies, or `quantity` of a single row) into a binder by name."""
+        if binder_name == NEW_BINDER:
+            binder_name = self._ask_new_binder()
+            if not binder_name:
+                return
+        bid = {b["name"]: b["id"] for b in self.col.binders()}.get(binder_name)
+        if bid is None:
+            return
+        moved = 0
+        for r in rows:
+            if r["binder_id"] != bid:
+                n = quantity or r["quantity"]
+                self.col.move(r["id"], bid, n)
+                moved += n
+        self.app.data_changed()
+        if moved:
+            self._flash(f"✓ Moved {moved} {'copy' if moved == 1 else 'copies'} to {binder_name}")
+        else:
+            self._flash(f"Already in {binder_name}", error=True)
+
+    def _context_menu(self, event) -> str:
+        tree = self.table.tree
+        iid = tree.identify_row(event.y)
+        if not iid:
+            return "break"
+        if iid not in tree.selection():
+            tree.selection_set(iid)
+        rows = self._selected_rows()
+        m = T.menu(self)
+        label = rows[0]["name"] if len(rows) == 1 else f"{len(rows)} cards"
+        m.add_command(label=label, state="disabled")
+        m.add_separator()
+        sub = T.menu(m)
+        for _, name in self._targets(rows):
+            sub.add_command(label=name, command=lambda n=name: self.move_to(rows, n))
+        sub.add_separator()
+        sub.add_command(label="New binder…", command=lambda: self.move_to(rows, NEW_BINDER))
+        m.add_cascade(label="Move to binder", menu=sub)
+        if len(rows) == 1 and rows[0]["quantity"] > 1:
+            m.add_command(label="Move some copies…", command=self.move)
+        cond = T.menu(m)
+        for c in CONDITIONS:
+            cond.add_command(label=c, command=lambda c=c: self.set_condition(c))
+        m.add_cascade(label="Condition", menu=cond)
+        m.add_separator()
+        m.add_command(label="Remove…", command=self.remove)
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+        return "break"
+
+    # drag and drop onto the binder tabs ------------------------------------
+    def _drag_start(self, event):
+        tree = self.table.tree
+        iid = tree.identify_row(event.y)
+        self._drag = {"x": event.x_root, "y": event.y_root, "iid": iid, "active": False, "ghost": None}
+        # pressing on a card that's part of a multi-selection keeps the selection, so it can be dragged
+        if iid and iid in tree.selection() and len(tree.selection()) > 1 and not event.state & 0x0005:
+            self._drag["collapse"] = iid
+            return "break"
+        return None
+
+    def _binder_at(self, x: int, y: int) -> str | None:
+        w = self.winfo_containing(x, y)
+        buttons = getattr(self.binder_bar, "_buttons_dict", {})
+        while w is not None:
+            for value, btn in buttons.items():
+                if w is btn:
+                    return value if value != ALL else None
+            w = getattr(w, "master", None)
+        return None
+
+    def _drag_motion(self, event):
+        d = self._drag
+        if not d or not d["iid"]:
+            return
+        if not d["active"]:
+            if abs(event.x_root - d["x"]) + abs(event.y_root - d["y"]) < 10:
+                return
+            rows = self._selected_rows()
+            if not rows:
+                return
+            d["active"], d["rows"] = True, rows
+            ghost = d["ghost"] = tk.Toplevel(self)
+            ghost.overrideredirect(True)
+            ghost.attributes("-topmost", True)
+            text = rows[0]["name"] if len(rows) == 1 else f"{len(rows)} cards"
+            tk.Label(ghost, text=f"  ⇢ {text}  ", bg=T.ACCENT, fg="#fff", font=(T.family(), 11, "bold"),
+                     padx=6, pady=4).pack()
+            self._binder_hint(True)
+        d["ghost"].geometry(f"+{event.x_root + 14}+{event.y_root + 10}")
+        target = self._binder_at(event.x_root, event.y_root)
+        self._highlight(target)
+
+    def _drag_end(self, event):
+        d, self._drag = self._drag, None
+        if not d:
+            return
+        if not d["active"]:
+            if d.get("collapse"):        # a plain click inside a multi-selection: select just that card
+                self.table.tree.selection_set(d["collapse"])
+            return
+        d["ghost"].destroy()
+        self._highlight(None)
+        self._binder_hint(False)
+        target = self._binder_at(event.x_root, event.y_root)
+        if target:
+            self.move_to(d["rows"], target)
+        return "break"
+
+    def _highlight(self, value: str | None) -> None:
+        for v, btn in getattr(self.binder_bar, "_buttons_dict", {}).items():
+            if v == ALL:
+                continue
+            btn.configure(border_width=2 if v == value else 0, border_color=T.OK)
+
+    def _binder_hint(self, on: bool) -> None:
+        # only colours and the label to the right change, so the tabs don't shift under the mouse
+        self.binder_title.configure(text_color=T.ACCENT if on else T.TEXT)
+        if self._toast_job:
+            self.after_cancel(self._toast_job)
+            self._toast_job = None
+        self.toast.configure(text="⇠ drop on a binder" if on else "", text_color=T.ACCENT)
+
+    def _ask_new_binder(self) -> str | None:
+        res = T.form_dialog(self.app.root, "New binder", [
+            {"key": "name", "label": "Name", "placeholder": "e.g. Trade, Rares, Commander staples"}], ok_text="Create")
+        if not res or not res["name"].strip():
+            return None
+        name = res["name"].strip()
+        if name not in {b["name"] for b in self.col.binders()}:
+            self.col.add_binder(name)
+        return name
+
+    def new_binder(self) -> None:
+        res = T.form_dialog(self.app.root, "New binder", [
+            {"key": "name", "label": "Name", "placeholder": "e.g. Trade, Rares, Commander staples"}], ok_text="Create")
+        if res:
+            try:
+                self.col.add_binder(res["name"])
+            except Exception:
+                messagebox.showerror("Binder", f"A binder called “{res['name']}” already exists.")
+                return
+            self.binder.set(res["name"])
+            self.app.data_changed()
+
+    def rename_binder(self) -> None:
+        bid = self.current_binder()
+        if bid is None:
+            messagebox.showinfo("Rename", "Pick a binder first.")
+            return
+        res = T.form_dialog(self.app.root, "Rename binder",
+                            [{"key": "name", "label": "Name", "default": self.binder.get()}], ok_text="Rename")
+        if res:
+            try:
+                self.col.rename_binder(bid, res["name"])
+            except Exception:
+                messagebox.showerror("Binder", f"A binder called “{res['name']}” already exists.")
+                return
+            self.binder.set(res["name"])
+            self.app.data_changed()
+
+    def delete_binder(self) -> None:
+        bid = self.current_binder()
+        if bid is None:
+            return
+        if bid == MAIN_BINDER:
+            messagebox.showinfo("Delete", "The Main binder can't be deleted.")
+            return
+        if messagebox.askyesno("Delete binder", f"Delete “{self.binder.get()}”?\nIts cards move to Main."):
+            self.col.delete_binder(bid)
+            self.binder.set(ALL)
+            self.app.data_changed()
+
+    def update_prices(self) -> None:
+        def work():
+            try:
+                n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: self.after(
+                    0, lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
+                self.after(0, lambda: (self.app.data_changed(), self.app.set_status(f"Updated {n} prices.", "ok")))
+            except Exception as e:
+                self.after(0, lambda: messagebox.showerror("Prices", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def retag(self) -> None:
+        if messagebox.askyesno("Re-check tags", "Ask Scryfall again for every card's tags?\n"
+                               "This runs in the background and can take a few minutes."):
+            self.col.forget_tags()
+            self.app.start_tagging()
+
+    def export_csv(self) -> None:
+        name = self.binder.get().replace(" ", "_").lower()
+        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+                                            initialfile=f"mtg_{name}.csv")
+        if path:
+            self.col.export_csv(Path(path), self.current_binder())
+            messagebox.showinfo("Export", f"Saved {path}")

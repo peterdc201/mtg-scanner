@@ -1,0 +1,449 @@
+"""SQLite-backed card collection, organised into binders."""
+from __future__ import annotations
+
+import csv
+import functools
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from .scryfall import back_image_url, card_text, image_url
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS binders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    binder_id INTEGER NOT NULL DEFAULT 1 REFERENCES binders(id),
+    scryfall_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    set_code TEXT,
+    set_name TEXT,
+    collector_number TEXT,
+    rarity TEXT,
+    lang TEXT,
+    foil INTEGER NOT NULL DEFAULT 0,
+    condition TEXT NOT NULL DEFAULT 'NM',
+    quantity INTEGER NOT NULL DEFAULT 1,
+    mana_cost TEXT,
+    type_line TEXT,
+    oracle_text TEXT,
+    keywords TEXT,
+    colors TEXT,
+    cmc REAL,
+    price_usd REAL,
+    price_usd_foil REAL,
+    price_eur REAL,
+    image_url TEXT,
+    back_image_url TEXT,                   -- '' = no different back, NULL = not known yet
+    scryfall_url TEXT,
+    added_at TEXT,
+    updated_at TEXT,
+    UNIQUE (scryfall_id, foil, condition, lang, binder_id)
+);
+CREATE INDEX IF NOT EXISTS cards_name ON cards (name COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS decks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT 'Commander',
+    built INTEGER NOT NULL DEFAULT 1,      -- 1 = assembled: its cards are reserved from the collection
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS deck_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+    board TEXT NOT NULL DEFAULT 'main',    -- commander / main / side
+    quantity INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    scryfall_id TEXT,
+    set_code TEXT,
+    set_name TEXT,
+    collector_number TEXT,
+    rarity TEXT,
+    mana_cost TEXT,
+    type_line TEXT,
+    oracle_text TEXT,
+    keywords TEXT,
+    colors TEXT,
+    cmc REAL,
+    price_usd REAL,
+    image_url TEXT,
+    back_image_url TEXT,
+    scryfall_url TEXT,
+    UNIQUE (deck_id, name, board)
+);
+CREATE INDEX IF NOT EXISTS deck_cards_name ON deck_cards (name COLLATE NOCASE);
+
+-- Scryfall oracle tags ("Ramp", "Removal" ...) by card name, filled in the background.
+CREATE TABLE IF NOT EXISTS card_tags (
+    name TEXT NOT NULL COLLATE NOCASE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (name, tag)
+);
+CREATE TABLE IF NOT EXISTS tagged_names (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    tagged_at TEXT
+);
+"""
+
+CONDITIONS = ["NM", "LP", "MP", "HP", "DMG"]
+MAIN_BINDER = 1
+
+# Columns of the very first version of the app (used when upgrading an old collection).
+_OLD_COLS = ("scryfall_id, name, set_code, set_name, collector_number, rarity, lang, foil, "
+             "condition, mana_cost, type_line, oracle_text, colors, cmc, price_usd, "
+             "price_usd_foil, price_eur, image_url, scryfall_url, added_at, updated_at")
+# Columns copied when a card moves between binders.
+_CARD_COLS = _OLD_COLS + ", keywords, back_image_url"
+
+
+def _csv_safe(value):
+    """Stop spreadsheet apps treating a cell as a formula (CSV injection)."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _price(card: dict, key: str) -> float | None:
+    v = (card.get("prices") or {}).get(key)
+    return float(v) if v else None
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def card_fields(card: dict) -> dict:
+    """The fields we store about a card, taken from a Scryfall card object."""
+    colors = card.get("colors")
+    if colors is None and card.get("card_faces"):
+        colors = sorted({c for f in card["card_faces"] for c in f.get("colors", [])})
+    mana = card.get("mana_cost") or " // ".join(
+        f.get("mana_cost", "") for f in card.get("card_faces") or [] if f.get("mana_cost"))
+    return {
+        "scryfall_id": card["id"], "name": card["name"],
+        "set_code": (card.get("set") or "").upper(), "set_name": card.get("set_name"),
+        "collector_number": card.get("collector_number"), "rarity": card.get("rarity"),
+        "mana_cost": mana, "type_line": card.get("type_line"), "oracle_text": card_text(card),
+        "keywords": ", ".join(card.get("keywords") or []),
+        "colors": "".join(colors or []), "cmc": card.get("cmc"),
+        "price_usd": _price(card, "usd"), "price_usd_foil": _price(card, "usd_foil"),
+        "price_eur": _price(card, "eur"), "image_url": image_url(card),
+        "back_image_url": back_image_url(card), "scryfall_url": card.get("scryfall_uri"),
+    }
+
+
+def row_to_card(row) -> dict:
+    """Turn a stored row back into a Scryfall-shaped dict, for display."""
+    r = dict(row)
+    usd = r.get("price_usd")
+    return {
+        "id": r.get("scryfall_id"), "name": r.get("name"), "mana_cost": r.get("mana_cost"),
+        "type_line": r.get("type_line"), "oracle_text": r.get("oracle_text"),
+        "keywords": [k for k in (r.get("keywords") or "").split(", ") if k],
+        "set": (r.get("set_code") or "").lower(), "set_name": r.get("set_name") or "",
+        "collector_number": r.get("collector_number"), "rarity": r.get("rarity") or "",
+        "prices": {"usd": f"{usd:.2f}" if usd else None,
+                   "usd_foil": f"{r['price_usd_foil']:.2f}" if r.get("price_usd_foil") else None,
+                   "eur": f"{r['price_eur']:.2f}" if r.get("price_eur") else None},
+        "image_uris": {"normal": r.get("image_url")} if r.get("image_url") else {},
+        "back_image_url": r.get("back_image_url"),   # None = not known yet (older rows)
+        "scryfall_uri": r.get("scryfall_url"),
+        "stored": True,
+    }
+
+
+def locked(fn):
+    """Run a method while holding the shared database lock."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        with self.lock:
+            return fn(self, *a, **kw)
+    return wrapper
+
+
+class Collection:
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        # The UI thread and background jobs (price updates, imports) share one connection.
+        self.lock = threading.RLock()
+        self._migrate()
+
+    def _migrate(self) -> None:
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(cards)")]
+        if cols and "binder_id" not in cols:
+            # Collections from before binders existed: move every card into "Main".
+            self.db.executescript("ALTER TABLE cards RENAME TO cards_old;")
+            self.db.executescript(SCHEMA)
+            self.db.execute(f"INSERT INTO cards (binder_id, quantity, {_OLD_COLS}) "  # nosec B608 - fixed column list
+                            f"SELECT 1, quantity, {_OLD_COLS} FROM cards_old")
+            self.db.execute("DROP TABLE cards_old")
+        self.db.executescript(SCHEMA)
+        for table in ("cards", "deck_cards"):
+            have = [r[1] for r in self.db.execute(f"PRAGMA table_info({table})")]
+            for col in ("keywords", "back_image_url"):   # added with tagging / card flipping
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        if not self.db.execute("SELECT 1 FROM binders WHERE id=?", (MAIN_BINDER,)).fetchone():
+            self.db.execute("INSERT INTO binders (id, name, created_at) VALUES (?, 'Main', ?)",
+                            (MAIN_BINDER, _now()))
+        self.db.commit()
+
+    @locked
+    def set_back_image(self, scryfall_id: str, url: str) -> None:
+        """Remember a card's back picture ("" = it has none) for rows stored before we kept it."""
+        for table in ("cards", "deck_cards"):
+            self.db.execute(f"UPDATE {table} SET back_image_url=? "  # nosec B608 - fixed table names
+                            "WHERE scryfall_id=? AND back_image_url IS NULL", (url, scryfall_id))
+        self.db.commit()
+
+    # ------------------------------------------------------------- binders
+    @locked
+    def binders(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            """SELECT b.id, b.name, COALESCE(SUM(c.quantity), 0) AS cards
+               FROM binders b LEFT JOIN cards c ON c.binder_id = b.id
+               GROUP BY b.id ORDER BY b.id = 1 DESC, b.name COLLATE NOCASE""").fetchall()
+
+    @locked
+    def add_binder(self, name: str) -> int:
+        cur = self.db.execute("INSERT INTO binders (name, created_at) VALUES (?, ?)", (name.strip(), _now()))
+        self.db.commit()
+        return cur.lastrowid
+
+    @locked
+    def rename_binder(self, binder_id: int, name: str) -> None:
+        self.db.execute("UPDATE binders SET name=? WHERE id=?", (name.strip(), binder_id))
+        self.db.commit()
+
+    @locked
+    def delete_binder(self, binder_id: int) -> None:
+        """Delete a binder; its cards go back into Main."""
+        if binder_id == MAIN_BINDER:
+            raise ValueError("The Main binder can't be deleted.")
+        for r in self.db.execute("SELECT id, quantity FROM cards WHERE binder_id=?", (binder_id,)).fetchall():
+            self.move(r["id"], MAIN_BINDER, r["quantity"])
+        self.db.execute("DELETE FROM binders WHERE id=?", (binder_id,))
+        self.db.commit()
+
+    # --------------------------------------------------------------- cards
+    @locked
+    def add(self, card: dict, foil: bool = False, quantity: int = 1,
+            condition: str = "NM", binder_id: int = MAIN_BINDER) -> int:
+        now = _now()
+        lang = card.get("lang", "en")
+        row = self.db.execute(
+            "SELECT id FROM cards WHERE scryfall_id=? AND foil=? AND condition=? AND lang=? AND binder_id=?",
+            (card["id"], int(foil), condition, lang, binder_id)).fetchone()
+        if row:
+            self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
+                            (quantity, now, row["id"]))
+            self.db.commit()
+            return row["id"]
+        f = card_fields(card)
+        f.update(binder_id=binder_id, lang=lang, foil=int(foil), condition=condition,
+                 quantity=quantity, added_at=now, updated_at=now)
+        cur = self.db.execute(
+            f"INSERT INTO cards ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})",  # nosec B608 - keys are our own column names
+            tuple(f.values()))
+        self.db.commit()
+        return cur.lastrowid
+
+    @locked
+    def move(self, row_id: int, binder_id: int, quantity: int | None = None) -> None:
+        """Move some or all copies of a collection row into another binder."""
+        src = self.db.execute("SELECT * FROM cards WHERE id=?", (row_id,)).fetchone()
+        if not src or src["binder_id"] == binder_id:
+            return
+        qty = min(quantity or src["quantity"], src["quantity"])
+        dst = self.db.execute(
+            "SELECT id FROM cards WHERE scryfall_id=? AND foil=? AND condition=? AND lang=? AND binder_id=?",
+            (src["scryfall_id"], src["foil"], src["condition"], src["lang"], binder_id)).fetchone()
+        if dst:
+            self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
+                            (qty, _now(), dst["id"]))
+        else:
+            self.db.execute(f"INSERT INTO cards (binder_id, quantity, {_CARD_COLS}) "  # nosec B608 - fixed column list
+                            f"SELECT ?, ?, {_CARD_COLS} FROM cards WHERE id=?", (binder_id, qty, row_id))
+        self.db.execute("UPDATE cards SET quantity = quantity - ? WHERE id=?", (qty, row_id))
+        self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
+        self.db.commit()
+
+    @locked
+    def change_quantity(self, row_id: int, delta: int) -> None:
+        self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
+                        (delta, _now(), row_id))
+        self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
+        self.db.commit()
+
+    @locked
+    def set_condition(self, row_id: int, condition: str) -> None:
+        self.db.execute("UPDATE cards SET condition=? WHERE id=?", (condition, row_id))
+        self.db.commit()
+
+    @locked
+    def delete(self, row_id: int) -> None:
+        self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
+        self.db.commit()
+
+    @locked
+    def get(self, row_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM cards WHERE id=?", (row_id,)).fetchone()
+
+    @locked
+    def list(self, search: str = "", sort: str = "name", binder_id: int | None = None,
+             tag: str | None = None) -> list[sqlite3.Row]:
+        sorts = {
+            "name": "c.name COLLATE NOCASE",
+            "set": "c.set_code, CAST(c.collector_number AS INTEGER)",
+            "value": "unit_price DESC",
+            "added": "c.updated_at DESC",
+            "color": "c.colors, c.name COLLATE NOCASE",
+            "type": "c.type_line, c.name COLLATE NOCASE",
+        }
+        q = f"%{search}%"
+        where = ("(c.name LIKE ? OR c.set_code LIKE ? OR c.set_name LIKE ? OR c.type_line LIKE ? "
+                 "OR c.keywords LIKE ? OR c.name IN (SELECT name FROM card_tags WHERE tag LIKE ?))")
+        args: list = [q, q, q, q, q, q]
+        if binder_id is not None:
+            where += " AND c.binder_id = ?"
+            args.append(binder_id)
+        if tag:
+            where += " AND c.name IN (SELECT name FROM card_tags WHERE tag = ?)"
+            args.append(tag)
+        return self.db.execute(
+            f"""SELECT c.*, b.name AS binder,
+                       CASE WHEN c.foil=1 THEN COALESCE(c.price_usd_foil, c.price_usd)
+                            ELSE c.price_usd END AS unit_price,
+                       (SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc
+                          JOIN decks d ON d.id = dc.deck_id
+                         WHERE d.built = 1 AND dc.name = c.name COLLATE NOCASE) AS in_decks
+                FROM cards c JOIN binders b ON b.id = c.binder_id
+                WHERE {where}
+                ORDER BY {sorts.get(sort, sorts['name'])}""",  # nosec B608 - WHERE/ORDER BY built from fixed strings
+            args).fetchall()
+
+    @locked
+    def totals(self, binder_id: int | None = None) -> tuple[int, int, float]:
+        where, args = ("WHERE binder_id = ?", (binder_id,)) if binder_id is not None else ("", ())
+        row = self.db.execute(
+            f"""SELECT COUNT(DISTINCT name) AS uniq, COALESCE(SUM(quantity),0) AS total,
+                      COALESCE(SUM(quantity * CASE WHEN foil=1
+                          THEN COALESCE(price_usd_foil, price_usd, 0)
+                          ELSE COALESCE(price_usd, 0) END), 0) AS value
+               FROM cards {where}""", args).fetchone()  # nosec B608 - fixed WHERE clause
+        return row["uniq"], row["total"], row["value"]
+
+    # ---------------------------------------------------------------- tags
+    @locked
+    def tags_for(self, name: str) -> list[str]:
+        return [r[0] for r in self.db.execute(
+            "SELECT tag FROM card_tags WHERE name = ? ORDER BY tag", (name,)).fetchall()]
+
+    @locked
+    def tag_counts(self, binder_id: int | None = None) -> list[tuple[str, int]]:
+        """Tags used in the collection, with how many different cards have each."""
+        where, args = ("WHERE c.binder_id = ?", (binder_id,)) if binder_id is not None else ("", ())
+        rows = self.db.execute(
+            f"""SELECT t.tag, COUNT(DISTINCT c.name) FROM card_tags t
+                JOIN cards c ON c.name = t.name COLLATE NOCASE {where}
+                GROUP BY t.tag ORDER BY t.tag""", args).fetchall()  # nosec B608 - fixed WHERE clause
+        return [(r[0], r[1]) for r in rows]
+
+    @locked
+    def untagged_names(self) -> list[str]:
+        return [r[0] for r in self.db.execute(
+            """SELECT DISTINCT name FROM (SELECT name FROM cards UNION SELECT name FROM deck_cards)
+               WHERE name NOT IN (SELECT name FROM tagged_names) ORDER BY name""").fetchall()]
+
+    @locked
+    def save_tags(self, tags_by_name: dict[str, set[str]]) -> None:
+        now = _now()
+        for name, tags in tags_by_name.items():
+            self.db.execute("DELETE FROM card_tags WHERE name = ?", (name,))
+            self.db.executemany("INSERT OR IGNORE INTO card_tags (name, tag) VALUES (?, ?)",
+                                [(name, t) for t in tags])
+            self.db.execute("INSERT OR REPLACE INTO tagged_names (name, tagged_at) VALUES (?, ?)", (name, now))
+        self.db.commit()
+
+    @locked
+    def forget_tags(self) -> None:
+        """Re-check every card's tags next time the tagger runs."""
+        self.db.execute("DELETE FROM tagged_names")
+        self.db.commit()
+
+    @locked
+    def missing_keywords(self) -> list[str]:
+        return [r[0] for r in self.db.execute(
+            """SELECT DISTINCT scryfall_id FROM (SELECT scryfall_id, keywords FROM cards
+               UNION ALL SELECT scryfall_id, keywords FROM deck_cards)
+               WHERE keywords IS NULL AND scryfall_id IS NOT NULL""").fetchall()]
+
+    @locked
+    def save_keywords(self, cards: list[dict]) -> None:
+        for card in cards:
+            kw = ", ".join(card.get("keywords") or [])
+            for table in ("cards", "deck_cards"):
+                self.db.execute(f"UPDATE {table} SET keywords=? WHERE scryfall_id=?", (kw, card["id"]))  # nosec B608 - fixed table names
+        self.db.commit()
+
+    @locked
+    def oracle_texts(self, names: list[str]) -> dict[str, str]:
+        out = {}
+        for n in names:
+            r = self.db.execute("SELECT oracle_text FROM cards WHERE name = ? COLLATE NOCASE AND oracle_text IS NOT NULL "
+                                "UNION ALL SELECT oracle_text FROM deck_cards WHERE name = ? COLLATE NOCASE "
+                                "AND oracle_text IS NOT NULL LIMIT 1", (n, n)).fetchone()
+            out[n] = (r[0] if r else "") or ""
+        return out
+
+    @locked
+    def reserved_total(self) -> int:
+        """Copies of owned cards that built decks are using."""
+        rows = self.db.execute(
+            """SELECT SUM(dc.quantity) AS used,
+                      (SELECT COALESCE(SUM(quantity), 0) FROM cards c WHERE c.name = dc.name COLLATE NOCASE) AS owned
+               FROM deck_cards dc JOIN decks d ON d.id = dc.deck_id
+               WHERE d.built = 1 GROUP BY dc.name COLLATE NOCASE""").fetchall()
+        return sum(min(r["used"], r["owned"]) for r in rows)
+
+    def update_prices(self, scryfall, progress=None) -> int:
+        """Refresh prices for every card (collection and decks) from Scryfall."""
+        with self.lock:
+            ids = [r[0] for r in self.db.execute(
+                "SELECT scryfall_id FROM cards UNION SELECT scryfall_id FROM deck_cards "
+                "WHERE scryfall_id IS NOT NULL").fetchall()]
+        n = 0
+        for i in range(0, len(ids), 75):  # 75 cards per request
+            found, _ = scryfall.collection([{"id": x} for x in ids[i:i + 75]], patient=True)
+            with self.lock:
+                for card in found:
+                    usd, foil, eur = _price(card, "usd"), _price(card, "usd_foil"), _price(card, "eur")
+                    self.db.execute("UPDATE cards SET price_usd=?, price_usd_foil=?, price_eur=? "
+                                    "WHERE scryfall_id=?", (usd, foil, eur, card["id"]))
+                    self.db.execute("UPDATE deck_cards SET price_usd=? WHERE scryfall_id=?", (usd, card["id"]))
+                    n += 1
+                self.db.commit()
+            if progress:
+                progress(min(i + 75, len(ids)), len(ids))
+        return n
+
+    def export_csv(self, path: Path, binder_id: int | None = None) -> None:
+        """Export in a format Moxfield / Deckbox / most collection sites can import."""
+        rows = self.list(sort="set", binder_id=binder_id)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["Count", "Name", "Edition", "Collector Number", "Condition",
+                        "Language", "Foil", "Price USD", "Scryfall ID"])
+            for r in rows:
+                w.writerow([r["quantity"], _csv_safe(r["name"]), (r["set_code"] or "").lower(),
+                            r["collector_number"], r["condition"], r["lang"], "foil" if r["foil"] else "",
+                            r["unit_price"] or "", r["scryfall_id"]])

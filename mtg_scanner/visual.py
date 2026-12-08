@@ -1,0 +1,384 @@
+"""Recognise cards by their picture.
+
+Two stages, like a person flicking through a binder:
+
+1. **Fingerprints** (fast, rough): every Magic artwork on Scryfall is boiled down to a few
+   numbers (perceptual hashes of the art box and the whole card, plus its colours). A
+   webcam photo gets the same treatment and the closest few dozen cards are picked in
+   milliseconds, even out of ~50,000.
+2. **Point matching** (slow, precise): the best candidates are compared in detail with
+   ORB keypoints + RANSAC. The number of points that line up ("inliers") is a reliable
+   score even when the photo is blurry, dim or tinted, because it ignores text entirely.
+
+Also here: cleaning up webcam pictures before they are read or matched.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import cv2
+import numpy as np
+
+# Fingerprints are taken from a card scaled to Scryfall's "small" image size.
+SMALL_W, SMALL_H = 146, 204
+# Where the art sits on a normal card frame (fractions of width / height). The same box is
+# cut from the photo and from the Scryfall picture, so unusual frames still compare fairly.
+ART_BOX = (0.08, 0.11, 0.92, 0.555)
+# Point matching works on this size (Scryfall's "normal" images are 488 x 680).
+MATCH_W, MATCH_H = 488, 680
+
+
+# ---------------------------------------------------------------------------
+# Image cleanup
+# ---------------------------------------------------------------------------
+def white_balance(img: np.ndarray) -> np.ndarray:
+    """Gray-world white balance: removes the yellow/blue tint of cheap webcams and lamps."""
+    f = img.astype(np.float32)
+    means = f.reshape(-1, 3).mean(axis=0) + 1e-6
+    f *= means.mean() / means
+    return np.clip(f, 0, 255).astype(np.uint8)
+
+
+def enhance(img: np.ndarray) -> np.ndarray:
+    """Make a webcam picture of a card easier to read and match.
+
+    White balance, local contrast (CLAHE), light denoising and sharpening.
+    """
+    img = white_balance(img)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
+    img = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+    img = cv2.bilateralFilter(img, 5, 40, 5)                       # smooth noise, keep edges
+    blur = cv2.GaussianBlur(img, (0, 0), 1.6)
+    return cv2.addWeighted(img, 1.6, blur, -0.6, 0)                # unsharp mask
+
+
+def _laplacian_var(img: np.ndarray) -> float:
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def best_of(crops: list[np.ndarray], keep: int = 3) -> np.ndarray:
+    """Combine several warped photos of the same card into one cleaner picture.
+
+    Picks the sharpest few, lines them up and averages them: random webcam noise
+    cancels out while the card's detail stays.
+    """
+    if not crops:
+        raise ValueError("no pictures")
+    ranked = sorted(crops, key=_laplacian_var, reverse=True)[:keep]
+    base = ranked[0]
+    if len(ranked) == 1:
+        return base
+    ref = cv2.cvtColor(base, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    acc, n = base.astype(np.float32), 1
+    for other in ranked[1:]:
+        if other.shape != base.shape:
+            continue
+        try:
+            g = cv2.cvtColor(other, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            warp = np.eye(2, 3, dtype=np.float32)
+            _, warp = cv2.findTransformECC(ref, g, warp, cv2.MOTION_AFFINE,
+                                           (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 50, 1e-4),
+                                           None, 5)
+            aligned = cv2.warpAffine(other, warp, (base.shape[1], base.shape[0]),
+                                     flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
+                                     borderMode=cv2.BORDER_REPLICATE)
+        except cv2.error:
+            continue        # couldn't line it up: leave it out rather than blur the result
+        acc += aligned.astype(np.float32)
+        n += 1
+    return np.clip(acc / n, 0, 255).astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# Fingerprints
+# ---------------------------------------------------------------------------
+def _phash(gray: np.ndarray) -> int:
+    small = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    low = cv2.dct(small)[:8, :8].flatten()
+    bits = low > np.median(low[1:])
+    return int("".join("1" if b else "0" for b in bits), 2)
+
+
+def _art(img: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = ART_BOX
+    return img[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+
+
+def fingerprint(img: np.ndarray) -> tuple[int, int, np.ndarray]:
+    """(art hash, whole-card hash, colour signature) of a portrait card picture."""
+    card = cv2.resize(white_balance(img), (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
+    gray = cv2.equalizeHist(cv2.cvtColor(card, cv2.COLOR_BGR2GRAY))
+    art = _art(card)
+    color = cv2.resize(cv2.cvtColor(art, cv2.COLOR_BGR2LAB), (4, 4), interpolation=cv2.INTER_AREA)
+    return _phash(_art(gray)), _phash(gray), color.reshape(-1).astype(np.uint8)
+
+
+def _to_signed(h: int) -> int:     # SQLite integers are signed 64-bit
+    return h - (1 << 64) if h >= 1 << 63 else h
+
+
+def _popcount64(x: np.ndarray) -> np.ndarray:
+    return np.unpackbits(x.view(np.uint8).reshape(-1, 8), axis=1).sum(axis=1)
+
+
+@dataclass
+class Candidate:
+    key: str             # "<scryfall id>:<face>"
+    scryfall_id: str
+    name: str
+    set_code: str
+    number: str
+    image_url: str       # Scryfall "small" picture of this face
+    distance: float
+
+    @property
+    def normal_url(self) -> str:
+        return self.image_url.replace("/small/", "/normal/", 1)
+
+
+# ---------------------------------------------------------------------------
+# The index of every artwork
+# ---------------------------------------------------------------------------
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS arts (
+    key TEXT PRIMARY KEY, scryfall_id TEXT NOT NULL, name TEXT NOT NULL,
+    set_code TEXT, number TEXT, image_url TEXT NOT NULL,
+    art_hash INTEGER NOT NULL, card_hash INTEGER NOT NULL, color BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+class VisualIndex:
+    """Fingerprints of card pictures, stored in visual_index.db next to the collection."""
+
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.lock = threading.RLock()
+        self._arrays = None
+        self._loaded_count = -1
+
+    def count(self) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM arts").fetchone()[0]
+
+    def meta(self, k: str) -> str | None:
+        with self.lock:
+            row = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, k: str, v: str) -> None:
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, v))
+            self.db.commit()
+
+    def has(self, keys: list[str]) -> set[str]:
+        found = set()
+        with self.lock:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                q = "SELECT key FROM arts WHERE key IN (%s)" % ",".join("?" * len(chunk))  # nosec B608 - placeholders only
+                found.update(r[0] for r in self.db.execute(q, chunk))
+        return found
+
+    def add_many(self, rows: list[tuple]) -> None:
+        """rows: (key, scryfall_id, name, set, number, image_url, art_hash, card_hash, color)"""
+        with self.lock:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO arts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(*r[:6], _to_signed(r[6]), _to_signed(r[7]), r[8].tobytes()) for r in rows])
+            self.db.commit()
+
+    def add_picture(self, card: dict, face: int, img: np.ndarray, image_url: str) -> None:
+        """Index one picture we already have (e.g. a card just looked up)."""
+        a, c, col = fingerprint(img)
+        name = card["card_faces"][face]["name"] if card.get("card_faces") and face < len(card["card_faces"]) else card["name"]
+        self.add_many([(f"{card['id']}:{face}", card["id"], name, card.get("set", ""),
+                        card.get("collector_number", ""), image_url, a, c, col)])
+
+    def _load(self):
+        n = self.count()
+        if self._arrays is None or n != self._loaded_count:
+            with self.lock:
+                rows = self.db.execute("SELECT key, scryfall_id, name, set_code, number, image_url, "
+                                       "art_hash, card_hash, color FROM arts").fetchall()
+            meta = [r[:6] for r in rows]
+            art = np.array([r[6] for r in rows], dtype=np.int64).view(np.uint64)
+            card = np.array([r[7] for r in rows], dtype=np.int64).view(np.uint64)
+            color = (np.frombuffer(b"".join(r[8] for r in rows), dtype=np.uint8).reshape(-1, 48)
+                     .astype(np.int16) if rows else np.zeros((0, 48), np.int16))
+            self._arrays = (meta, art, card, color)
+            self._loaded_count = n
+        return self._arrays
+
+    def search(self, img: np.ndarray, k: int = 12) -> list[Candidate]:
+        """The k cards whose fingerprints are closest to this picture (either way up)."""
+        meta, art, card, color = self._load()
+        if not meta:
+            return []
+        best = np.full(len(meta), np.inf)
+        for pic in (img, cv2.rotate(img, cv2.ROTATE_180)):   # a card can be scanned upside down
+            a, c, col = fingerprint(pic)
+            d_art = _popcount64(art ^ np.uint64(a))
+            d_card = _popcount64(card ^ np.uint64(c))
+            d_col = np.abs(color - col.astype(np.int16)).mean(axis=1)
+            best = np.minimum(best, d_art + 1.0 * d_card + 0.5 * d_col)
+        top = np.argsort(best)[:k]
+        return [Candidate(meta[i][0], meta[i][1], meta[i][2], meta[i][3], meta[i][4], meta[i][5],
+                          float(best[i])) for i in top]
+
+
+# ---------------------------------------------------------------------------
+# Building the index from Scryfall
+# ---------------------------------------------------------------------------
+def card_pictures(card: dict) -> list[tuple[int, str, str]]:
+    """(face, face name, small image url) for each picture of a card."""
+    if card.get("image_uris"):
+        return [(0, card["name"], card["image_uris"]["small"])]
+    out = []
+    for i, f in enumerate(card.get("card_faces") or []):
+        if f.get("image_uris"):
+            out.append((i, f["name"], f["image_uris"]["small"]))
+    return out
+
+
+class IndexBuilder:
+    """Downloads a small picture of every Magic artwork and stores its fingerprint.
+
+    About 50,000 artworks, ~600 MB of downloads, taking about half an hour once.
+    Pictures are not kept, only fingerprints (a few MB). Stopping and starting again
+    carries on where it left off; running it later only fetches new cards.
+    """
+
+    QUERY = "game:paper"
+    WORKERS = 6
+
+    def __init__(self, index: VisualIndex, scryfall):
+        self.index = index
+        self.scryfall = scryfall
+        self.running = False
+
+    def _fetch(self, url: str) -> np.ndarray | None:
+        from .scryfall import IMAGE_HOSTS, MAX_IMAGE_BYTES, is_allowed_url
+
+        if not is_allowed_url(url, IMAGE_HOSTS):
+            return None
+        for attempt in range(3):
+            try:
+                resp = self.scryfall.session.get(url, timeout=20)
+                if resp.status_code == 200 and len(resp.content) <= MAX_IMAGE_BYTES:
+                    img = cv2.imdecode(np.frombuffer(resp.content, np.uint8), cv2.IMREAD_COLOR)
+                    return img
+                if resp.status_code == 404:
+                    return None
+            except Exception:  # nosec B110 - network hiccup: retry below
+                pass
+            time.sleep(1 + attempt * 2)
+        return None
+
+    def run(self, progress: Callable[[int, int], None], stop: threading.Event) -> int:
+        """Index everything not indexed yet. Returns how many pictures were added."""
+        from .scryfall import API, API_HOSTS, ScryfallError, is_allowed_url
+
+        self.running = True
+        added = 0
+        try:
+            url, params = API + "/cards/search", {"q": self.QUERY, "unique": "art", "order": "released",
+                                                  "dir": "desc"}   # newest first: most likely to be scanned
+            total, seen = None, 0
+            with ThreadPoolExecutor(self.WORKERS) as pool:
+                while url and not stop.is_set():
+                    resp = self.scryfall._get(url, params, patient=True)
+                    if resp.status_code != 200:
+                        raise ScryfallError(f"Scryfall {resp.status_code} while building the picture index")
+                    data = resp.json()
+                    total = total or data.get("total_cards", 0)
+                    todo = []
+                    for card in data.get("data", []):
+                        for face, name, small in card_pictures(card):
+                            todo.append((f"{card['id']}:{face}", card, name, small))
+                    have = self.index.has([t[0] for t in todo])
+                    todo = [t for t in todo if t[0] not in have]
+
+                    def work(t):
+                        key, card, name, small = t
+                        img = None if stop.is_set() else self._fetch(small)
+                        if img is None:
+                            return None
+                        a, c, col = fingerprint(img)
+                        return (key, card["id"], name, card.get("set", ""), card.get("collector_number", ""),
+                                small, a, c, col)
+
+                    rows = [r for r in pool.map(work, todo) if r]
+                    if rows:
+                        self.index.add_many(rows)
+                        added += len(rows)
+                    seen += len(data.get("data", []))
+                    progress(min(seen, total), total)
+                    url, params = (data.get("next_page"), None) if data.get("has_more") else (None, None)
+                    if url and not is_allowed_url(url, API_HOSTS):
+                        break
+            if not stop.is_set():
+                self.index.set_meta("complete", time.strftime("%Y-%m-%d"))
+        finally:
+            self.running = False
+        return added
+
+
+# ---------------------------------------------------------------------------
+# Point matching
+# ---------------------------------------------------------------------------
+class PointMatcher:
+    """Counts how many distinctive points of two card pictures line up."""
+
+    def __init__(self):
+        self.orb = cv2.ORB_create(nfeatures=1500, scaleFactor=1.2, nlevels=8, fastThreshold=10)
+        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+        self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        self._cache: dict[str, tuple] = {}
+        self._lock = threading.Lock()
+
+    def features(self, img: np.ndarray, key: str | None = None):
+        if key and key in self._cache:
+            return self._cache[key]
+        gray = cv2.cvtColor(cv2.resize(img, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        gray = self.clahe.apply(gray)
+        with self._lock:      # ORB objects aren't thread-safe
+            kp, des = self.orb.detectAndCompute(gray, None)
+        feats = (np.float32([p.pt for p in kp]) if kp else np.zeros((0, 2), np.float32), des)
+        if key:
+            if len(self._cache) > 500:
+                self._cache.clear()
+            self._cache[key] = feats
+        return feats
+
+    def inliers(self, a, b) -> int:
+        """Matching points between two feature sets that agree on one geometric transform."""
+        (pa, da), (pb, db) = a, b
+        if da is None or db is None or len(da) < 8 or len(db) < 8:
+            return 0
+        pairs = self.bf.knnMatch(da, db, k=2)
+        good = [m for m, *rest in pairs if rest and m.distance < 0.8 * rest[0].distance]
+        if len(good) < 8:
+            return 0
+        src = pa[[m.queryIdx for m in good]]
+        dst = pb[[m.trainIdx for m in good]]
+        _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
+        return int(mask.sum()) if mask is not None else 0
+
+    def score(self, photo: np.ndarray, reference: np.ndarray, ref_key: str | None = None) -> int:
+        """Inliers between a photo and a reference picture, trying the photo both ways up."""
+        ref = self.features(reference, ref_key)
+        return max(self.inliers(self.features(photo), ref),
+                   self.inliers(self.features(cv2.rotate(photo, cv2.ROTATE_180)), ref))

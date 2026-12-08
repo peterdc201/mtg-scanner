@@ -1,0 +1,295 @@
+"""Colours, fonts and small helpers shared by every tab."""
+from __future__ import annotations
+
+import tkinter as tk
+import tkinter.font
+from tkinter import ttk
+
+import customtkinter as ctk
+from PIL import Image, ImageDraw
+
+BG = "#0e1014"
+PANEL = "#161920"
+SURFACE = "#1e222b"
+STRIPE = "#1a1d25"
+BORDER = "#2a2f3a"
+TEXT = "#e8eaf0"
+MUTED = "#8a92a6"
+ACCENT = "#7c5cff"
+ACCENT_HOVER = "#6747f0"
+ACCENT_SOFT = "#2a2350"
+OK = "#2fd17c"
+BUSY = "#f5a524"
+ERROR = "#ff5c6c"
+
+RARITY = {"common": "#9aa3b5", "uncommon": "#a9c6d9", "rare": "#e0b84f",
+          "mythic": "#ff7a45", "special": "#c86bff", "bonus": "#c86bff"}
+MANA = {"W": ("#f8f3d6", "#111"), "U": ("#3d8fe0", "#fff"), "B": ("#2b2530", "#ddd"),
+        "R": ("#e2503b", "#fff"), "G": ("#2f9e5b", "#fff"), "C": ("#b9b4ad", "#111")}
+
+_family = "TkDefaultFont"
+
+
+def init_fonts() -> None:
+    """Pick the nicest installed UI font. Call once after the root window exists."""
+    global _family
+    families = set(tkinter.font.families())
+    for f in ("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Cantarell"):
+        if f in families:
+            _family = f
+            return
+
+
+def family() -> str:
+    return _family
+
+
+def F(size: int = 13, weight: str = "normal") -> ctk.CTkFont:
+    return ctk.CTkFont(family=_family, size=size, weight=weight)
+
+
+def rounded(img: Image.Image, radius: int, bg: str = PANEL) -> Image.Image:
+    img = img.convert("RGBA")
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *img.size), radius, fill=255)
+    out = Image.new("RGBA", img.size, bg)
+    out.paste(img, (0, 0), mask)
+    return out.convert("RGB")
+
+
+# ------------------------------------------------------------- widgets
+def panel(master, **kw) -> ctk.CTkFrame:
+    return ctk.CTkFrame(master, fg_color=PANEL, corner_radius=18, border_width=1, border_color=BORDER, **kw)
+
+
+def button(master, text, command, primary=False, danger=False, **kw) -> ctk.CTkButton:
+    if primary:
+        style = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#fff")
+    elif danger:
+        style = dict(fg_color=SURFACE, hover_color="#3a1d24", text_color=ERROR, border_width=1, border_color=BORDER)
+    else:
+        style = dict(fg_color=SURFACE, hover_color=BORDER, text_color=TEXT, border_width=1, border_color=BORDER)
+    kw.setdefault("height", 36)
+    return ctk.CTkButton(master, text=text, command=command, corner_radius=10,
+                         font=F(13, "bold" if primary else "normal"), **style, **kw)
+
+
+def section(master, text) -> ctk.CTkLabel:
+    return ctk.CTkLabel(master, text=text.upper(), font=F(11, "bold"), text_color=MUTED)
+
+
+def title(master, text, size=18) -> ctk.CTkLabel:
+    return ctk.CTkLabel(master, text=text, font=F(size, "bold"), text_color=TEXT, anchor="w")
+
+
+def switch(master, text, variable, command=None) -> ctk.CTkSwitch:
+    return ctk.CTkSwitch(master, text=text, variable=variable, command=command, progress_color=ACCENT,
+                         button_color="#fff", button_hover_color="#ddd", fg_color=BORDER,
+                         font=F(13), text_color=TEXT)
+
+
+def segmented(master, values, variable=None, command=None, **kw) -> ctk.CTkSegmentedButton:
+    return ctk.CTkSegmentedButton(master, values=values, variable=variable, command=command,
+                                  font=F(12, "bold"), selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
+                                  unselected_color=SURFACE, unselected_hover_color=BORDER, fg_color=SURFACE,
+                                  text_color=TEXT, corner_radius=8, height=kw.pop("height", 30), **kw)
+
+
+def option_menu(master, values, variable=None, command=None, width=120) -> ctk.CTkOptionMenu:
+    return ctk.CTkOptionMenu(master, values=values, variable=variable, command=command, width=width, height=36,
+                             corner_radius=10, fg_color=SURFACE, button_color=SURFACE, button_hover_color=BORDER,
+                             text_color=TEXT, font=F(13), dropdown_fg_color=SURFACE,
+                             dropdown_text_color=TEXT, dropdown_hover_color=BORDER, dropdown_font=F(13))
+
+
+def entry(master, placeholder="", **kw) -> ctk.CTkEntry:
+    return ctk.CTkEntry(master, placeholder_text=placeholder, height=kw.pop("height", 36), corner_radius=10,
+                        fg_color=SURFACE, border_color=BORDER, text_color=TEXT,
+                        placeholder_text_color=MUTED, font=F(13), **kw)
+
+
+class StatTile(ctk.CTkFrame):
+    def __init__(self, master, label, color=TEXT):
+        super().__init__(master, fg_color=SURFACE, corner_radius=12)
+        ctk.CTkLabel(self, text=label, font=F(11), text_color=MUTED).pack(anchor="w", padx=14, pady=(10, 0))
+        self.value = ctk.CTkLabel(self, text="–", font=F(20, "bold"), text_color=color)
+        self.value.pack(anchor="w", padx=14, pady=(0, 10))
+
+    def set(self, text, color=None):
+        self.value.configure(text=text, **({"text_color": color} if color else {}))
+
+
+def stat_row(master, specs) -> dict[str, StatTile]:
+    """specs: [(key, label, colour)]. Returns {key: tile}."""
+    row = ctk.CTkFrame(master, fg_color="transparent")
+    row.pack(fill="x")
+    row.grid_columnconfigure(tuple(range(len(specs))), weight=1, uniform="stat")
+    tiles = {}
+    for i, (key, label, color) in enumerate(specs):
+        t = StatTile(row, label, color)
+        t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 5, 0 if i == len(specs) - 1 else 5))
+        tiles[key] = t
+    return tiles
+
+
+# --------------------------------------------------------------- tables
+_styled = False
+
+
+def _style_tables() -> None:
+    global _styled
+    if _styled:
+        return
+    style = ttk.Style()
+    style.theme_use("clam")
+    style.layout("Card.Treeview", [("Card.Treeview.treearea", {"sticky": "nswe"})])
+    style.configure("Card.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
+                    rowheight=32, borderwidth=0, font=(_family, 11))
+    style.map("Card.Treeview", background=[("selected", ACCENT)], foreground=[("selected", "#fff")])
+    style.configure("Card.Treeview.Heading", background=PANEL, foreground=MUTED, borderwidth=0,
+                    relief="flat", font=(_family, 10, "bold"), padding=(6, 8))
+    style.map("Card.Treeview.Heading", background=[("active", PANEL)])
+    _styled = True
+
+
+class Table(ctk.CTkFrame):
+    """A dark, striped ttk.Treeview with a slim scrollbar.
+
+    columns: [(key, label, width, anchor, stretch)]
+    """
+
+    def __init__(self, master, columns, multi=False):
+        super().__init__(master, fg_color=PANEL, corner_radius=0)
+        _style_tables()
+        self.keys = [c[0] for c in columns]
+        self.tree = ttk.Treeview(self, columns=self.keys, show="headings",
+                                 selectmode="extended" if multi else "browse",
+                                 style="Card.Treeview")
+        for key, label, width, anchor, stretch in columns:
+            self.tree.heading(key, text=label, anchor=anchor)
+            self.tree.column(key, width=width, minwidth=min(width, 40), stretch=stretch, anchor=anchor)
+        for tag, kw in {"odd": {"background": PANEL}, "even": {"background": STRIPE},
+                        "header": {"background": BG, "foreground": MUTED, "font": (_family, 10, "bold")},
+                        "ok": {"foreground": OK}, "warn": {"foreground": BUSY},
+                        "bad": {"foreground": ERROR}, "muted": {"foreground": MUTED}}.items():
+            self.tree.tag_configure(tag, **kw)
+        sb = ctk.CTkScrollbar(self, command=self.tree.yview, button_color=BORDER,
+                              button_hover_color=MUTED, fg_color="transparent")
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self._n = 0
+
+    def clear(self):
+        self.tree.delete(*self.tree.get_children())
+        self._n = 0
+
+    def add(self, iid, values, tags=()):
+        stripe = "even" if self._n % 2 else "odd"
+        self._n += 1
+        self.tree.insert("", "end", iid=str(iid), values=values, tags=(stripe, *tags))
+
+    def add_header(self, iid, values):
+        self.tree.insert("", "end", iid=str(iid), values=values, tags=("header",))
+        self._n = 0
+
+    def selected(self) -> str | None:
+        sel = self.tree.selection()
+        return sel[0] if sel else None
+
+    def selected_all(self) -> list[str]:
+        return list(self.tree.selection())
+
+    def select(self, iid):
+        if self.tree.exists(str(iid)):
+            self.tree.selection_set(str(iid))
+            self.tree.see(str(iid))
+
+    def on_select(self, fn):
+        self.tree.bind("<<TreeviewSelect>>", lambda e: fn())
+
+    def on_double(self, fn):
+        self.tree.bind("<Double-1>", lambda e: fn())
+
+
+def menu(master) -> tk.Menu:
+    """A dark right-click menu."""
+    return tk.Menu(master, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=ACCENT, activeforeground="#fff",
+                   disabledforeground=MUTED, bd=0, relief="flat", font=(_family, 11))
+
+
+# --------------------------------------------------------------- dialogs
+def form_dialog(root, heading: str, fields: list[dict], ok_text="OK") -> dict | None:
+    """Small modal form. fields: [{key, label, kind: text|choice|number, default, options}]."""
+    win = ctk.CTkToplevel(root)
+    win.title(heading)
+    win.configure(fg_color=BG)
+    win.resizable(False, False)
+    win.transient(root)
+    result: dict = {}
+    body = ctk.CTkFrame(win, fg_color="transparent")
+    body.pack(fill="both", expand=True, padx=22, pady=20)
+    title(body, heading, 16).pack(anchor="w", pady=(0, 12))
+    widgets = {}
+    for f in fields:
+        section(body, f["label"]).pack(anchor="w", pady=(6, 4))
+        if f.get("kind") == "choice":
+            var = tk.StringVar(value=f.get("default") or f["options"][0])
+            option_menu(body, f["options"], var, width=320).pack(fill="x")
+            widgets[f["key"]] = var
+        else:
+            e = entry(body, f.get("placeholder", ""), width=320)
+            if f.get("default") is not None:
+                e.insert(0, str(f["default"]))
+            e.pack(fill="x")
+            widgets[f["key"]] = e
+    first = next((w for w in widgets.values() if isinstance(w, ctk.CTkEntry)), None)
+
+    def ok(_=None):
+        for f in fields:
+            v = widgets[f["key"]].get().strip()
+            if f.get("kind") == "number":
+                try:
+                    v = int(v)
+                except ValueError:
+                    return
+            if f.get("required", True) and v in ("", None):
+                return
+            result[f["key"]] = v
+        win.destroy()
+
+    row = ctk.CTkFrame(body, fg_color="transparent")
+    row.pack(fill="x", pady=(18, 0))
+    button(row, ok_text, ok, primary=True, width=120).pack(side="right")
+    button(row, "Cancel", win.destroy, width=100).pack(side="right", padx=8)
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.after(100, lambda: (win.grab_set(), (first or win).focus_set()))
+    root.wait_window(win)
+    return result or None
+
+
+def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=()) -> None:
+    """A window with a big text box. buttons: [(label, fn(text_widget, window), primary)]."""
+    win = ctk.CTkToplevel(root)
+    win.title(heading)
+    win.geometry("560x620")
+    win.configure(fg_color=BG)
+    win.transient(root)
+    body = ctk.CTkFrame(win, fg_color="transparent")
+    body.pack(fill="both", expand=True, padx=22, pady=20)
+    title(body, heading, 16).pack(anchor="w")
+    if hint:
+        ctk.CTkLabel(body, text=hint, font=F(12), text_color=MUTED, justify="left",
+                     anchor="w", wraplength=500).pack(fill="x", pady=(4, 10))
+    box = ctk.CTkTextbox(body, fg_color=SURFACE, text_color=TEXT, font=(_family, 12),
+                         corner_radius=10, border_width=1, border_color=BORDER)
+    box.pack(fill="both", expand=True)
+    box.insert("1.0", text)
+    row = ctk.CTkFrame(body, fg_color="transparent")
+    row.pack(fill="x", pady=(14, 0))
+    for label, fn, primary in reversed(list(buttons)):
+        button(row, label, lambda fn=fn: fn(box, win), primary=primary).pack(side="right", padx=(8, 0))
+    button(row, "Close", win.destroy, width=90).pack(side="left")
+    win.after(100, box.focus_set)
+    return win

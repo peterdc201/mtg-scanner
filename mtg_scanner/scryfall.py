@@ -1,0 +1,292 @@
+"""Small Scryfall API client with rate limiting and an on-disk image cache.
+
+API docs: https://scryfall.com/docs/api
+Scryfall asks for a User-Agent, an Accept header and at most ~10 requests/second.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+import requests
+
+API = "https://api.scryfall.com"
+HEADERS = {"User-Agent": "MTGCardScanner/1.0", "Accept": "application/json;q=0.9,*/*;q=0.8"}
+
+# Only ever talk to Scryfall's own hosts, even when following URLs found in responses.
+API_HOSTS = {"api.scryfall.com"}
+IMAGE_HOSTS = {"cards.scryfall.io", "c1.scryfall.com", "c2.scryfall.com", "img.scryfall.com"}
+WEB_HOSTS = {"scryfall.com", "www.scryfall.com"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+# What a set code / collector number can look like (e.g. "MKM", "PLST", "123", "45a", "★7").
+SET_CODE_RE = re.compile(r"^[A-Za-z0-9]{2,6}$")
+NUMBER_RE = re.compile(r"^[A-Za-z0-9★†\-]{1,10}$")
+LANG_RE = re.compile(r"^[a-z]{2,3}$")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def is_allowed_url(url: str | None, hosts: set[str]) -> bool:
+    try:
+        u = urlparse(url or "")
+    except ValueError:
+        return False
+    return u.scheme == "https" and u.hostname in hosts
+
+
+class ScryfallError(Exception):
+    pass
+
+
+class RateLimited(ScryfallError):
+    pass
+
+
+# Scryfall allows ~10 requests/second in general, but only ~2/second for searches
+# and card lookups (checked: faster bursts get HTTP 429 "slow down").
+SLOW_PATHS = ("/cards/search", "/cards/named", "/cards/random", "/cards/collection", "/cards/autocomplete")
+SLOW_INTERVAL = 0.55
+# Scryfall cuts search queries off at about 1000 characters.
+MAX_QUERY_CHARS = 900
+
+
+class Scryfall:
+    def __init__(self, cache_dir: Path, min_interval: float = 0.1):
+        self.session = requests.Session()
+        self.session.headers.update(HEADERS)
+        self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.min_interval = min_interval
+        self._last = 0.0
+        self._last_slow = 0.0
+        self._lock = threading.Lock()
+
+    # -- low level -------------------------------------------------------
+    def _request(self, method: str, url: str, patient: bool = False, **kw) -> requests.Response:
+        """Send a request, keeping to Scryfall's rate limits.
+
+        patient=True (background jobs): if Scryfall still says "slow down", wait and retry.
+        Otherwise a RateLimited error is raised so the UI can say so straight away.
+        """
+        u = urlparse(url)
+        if u.hostname not in API_HOSTS:   # images come from a CDN with no rate limit
+            return self.session.request(method, url, timeout=20, **kw)
+        slow = u.path.startswith(SLOW_PATHS)
+        for attempt in range(3):
+            with self._lock:
+                now = time.monotonic()
+                ready = max(self._last + self.min_interval, (self._last_slow + SLOW_INTERVAL) if slow else 0)
+                if ready > now:
+                    time.sleep(ready - now)
+                self._last = time.monotonic()
+                if slow:
+                    self._last_slow = self._last
+            resp = self.session.request(method, url, timeout=30, **kw)
+            if resp.status_code != 429:
+                return resp
+            if not patient or attempt == 2:
+                raise RateLimited("Scryfall asked us to slow down. Try again in a minute.")
+            try:
+                delay = float(resp.headers.get("Retry-After", 60))
+            except ValueError:
+                delay = 60
+            time.sleep(min(max(delay, 5), 120))
+        raise RateLimited("Scryfall asked us to slow down. Try again in a minute.")
+
+    def _get(self, url: str, params: dict | None = None, patient: bool = False) -> requests.Response:
+        return self._request("GET", url, patient, params=params)
+
+    def _post(self, path: str, body: dict, patient: bool = False) -> requests.Response:
+        return self._request("POST", API + path, patient, json=body)
+
+    def _json(self, path: str, params: dict | None = None, patient: bool = False) -> dict | None:
+        resp = self._get(API + path, params, patient)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            try:
+                detail = resp.json().get("details", resp.text)
+            except ValueError:
+                detail = resp.text
+            raise ScryfallError(f"Scryfall {resp.status_code}: {detail}")
+        return resp.json()
+
+    # -- lookups ---------------------------------------------------------
+    def by_set_number(self, set_code: str, number: str, lang: str | None = None) -> dict | None:
+        set_code, number = set_code.strip(), number.strip()
+        # These values come from the AI's reading of a photo: never put anything
+        # unexpected into the request path.
+        if not SET_CODE_RE.match(set_code) or not NUMBER_RE.match(number):
+            return None
+        number = number.lstrip("0") or "0"
+        path = f"/cards/{quote(set_code.lower(), safe='')}/{quote(number, safe='')}"
+        if lang and lang != "en" and LANG_RE.match(lang):
+            card = self._json(f"{path}/{lang}")
+            if card:
+                return card
+        return self._json(path)
+
+    def by_id(self, scryfall_id: str) -> dict | None:
+        if not UUID_RE.match(scryfall_id or ""):
+            return None
+        return self._json(f"/cards/{scryfall_id}")
+
+    def named(self, name: str, set_code: str | None = None) -> dict | None:
+        params = {"fuzzy": name[:200]}
+        if set_code and SET_CODE_RE.match(set_code.strip()):
+            params["set"] = set_code.lower()
+            card = self._json("/cards/named", params)
+            if card:
+                return card
+            params.pop("set")
+        return self._json("/cards/named", params)
+
+    def search(self, query: str, unique: str = "prints", order: str = "released") -> list[dict]:
+        data = self._json("/cards/search", {"q": query[:MAX_QUERY_CHARS], "unique": unique, "order": order})
+        return data.get("data", []) if data else []
+
+    def prints_of(self, card: dict) -> list[dict]:
+        url = card.get("prints_search_uri")
+        if not is_allowed_url(url, API_HOSTS):
+            return [card]
+        resp = self._get(url)
+        return resp.json().get("data", [card]) if resp.status_code == 200 else [card]
+
+    def collection(self, identifiers: list[dict], patient: bool = False) -> tuple[list[dict], list[dict]]:
+        """Look up many cards at once (75 per request). Returns (found, not_found)."""
+        found, missing = [], []
+        for i in range(0, len(identifiers), 75):
+            resp = self._post("/cards/collection", {"identifiers": identifiers[i:i + 75]}, patient)
+            if resp.status_code != 200:
+                raise ScryfallError(f"Scryfall {resp.status_code}: {resp.text[:200]}")
+            data = resp.json()
+            found += data.get("data", [])
+            missing += data.get("not_found", [])
+        return found, missing
+
+    def names_with_tag(self, tag: str, names: list[str], patient: bool = True) -> set[str]:
+        """Which of these card names carry Scryfall oracle tag `tag`? (lower-case names)
+
+        `names` must fit in one query: use name_batches() to split a long list.
+        """
+        q = f"otag:{tag} (" + " or ".join(f'!"{n}"' for n in names) + ")"
+        out, url, params = set(), API + "/cards/search", {"q": q, "unique": "cards"}
+        while url:
+            resp = self._get(url, params, patient)
+            if resp.status_code == 404:      # none of them have this tag
+                break
+            if resp.status_code != 200:
+                raise ScryfallError(f"Scryfall {resp.status_code}: {resp.text[:200]}")
+            data = resp.json()
+            out.update(c["name"].lower() for c in data.get("data", []))
+            url, params = (data.get("next_page"), None) if data.get("has_more") else (None, None)
+            if url and not is_allowed_url(url, API_HOSTS):
+                break
+        return out
+
+    def autocomplete(self, text: str) -> list[str]:
+        data = self._json("/cards/autocomplete", {"q": text})
+        return data.get("data", []) if data else []
+
+    def identify(self, name: str | None, set_code: str | None = None,
+                 collector_number: str | None = None) -> dict | None:
+        """Best-effort lookup: exact printing first, then name (+set), then name only."""
+        if set_code and collector_number:
+            try:
+                card = self.by_set_number(set_code, collector_number)
+            except ScryfallError:
+                card = None
+            # Only trust it if the name agrees (guards against misread numbers).
+            if card and (not name or _same_name(name, card)):
+                return card
+        if name:
+            return self.named(name, set_code)
+        return None
+
+    # -- images ----------------------------------------------------------
+    def image_path(self, card: dict, size: str = "normal") -> Path | None:
+        return self.image_path_for_url(image_url(card, size))
+
+    def cached_image(self, url: str | None) -> Path | None:
+        """The cached file for an image URL, without downloading anything."""
+        if not url:
+            return None
+        path = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest() + ".jpg")
+        return path if path.exists() else None
+
+    def image_path_for_url(self, url: str | None) -> Path | None:
+        if not url or not is_allowed_url(url, IMAGE_HOSTS):
+            return None
+        path = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest() + ".jpg")
+        if not path.exists():
+            resp = self._get(url)
+            if resp.status_code != 200:
+                return None
+            if not resp.headers.get("Content-Type", "").startswith("image/"):
+                return None
+            if len(resp.content) > MAX_IMAGE_BYTES:
+                return None
+            tmp = path.with_suffix(".part")  # write then rename: no half-written cache files
+            tmp.write_bytes(resp.content)
+            tmp.replace(path)
+        return path
+
+
+def name_batches(names: list[str], budget: int = MAX_QUERY_CHARS) -> list[list[str]]:
+    """Split names into groups whose  !"name" or ...  query stays under the length limit."""
+    batches, cur, size = [], [], 40
+    for n in names:
+        if '"' in n:      # can't be quoted in a search; very rare
+            continue
+        cost = len(n) + 8
+        if cur and size + cost > budget:
+            batches.append(cur)
+            cur, size = [], 40
+        cur.append(n)
+        size += cost
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def image_url(card: dict, size: str = "normal") -> str | None:
+    if "image_uris" in card:
+        return card["image_uris"].get(size)
+    faces = card.get("card_faces") or []
+    if faces and "image_uris" in faces[0]:  # double-faced cards
+        return faces[0]["image_uris"].get(size)
+    return None
+
+
+def card_faces_with_images(card: dict, size: str = "normal") -> list[dict]:
+    """The faces of a card that has its own picture on the back (transform, modal
+    double-faced, reversible, battles ...). Empty for one-sided cards, and for split,
+    adventure and flip cards, which print both halves on the front."""
+    faces = [f for f in card.get("card_faces") or [] if (f.get("image_uris") or {}).get(size)]
+    return faces if len(faces) >= 2 and "image_uris" not in card else []
+
+
+def back_image_url(card: dict, size: str = "normal") -> str:
+    """URL of the back picture, or "" when the card has no different back."""
+    faces = card_faces_with_images(card, size)
+    return faces[1]["image_uris"][size] if faces else ""
+
+
+def card_text(card: dict) -> str:
+    """Oracle text including both faces for split / double-faced cards."""
+    if card.get("oracle_text"):
+        return card["oracle_text"]
+    faces = card.get("card_faces") or []
+    return "\n//\n".join(f"{f.get('name')}: {f.get('oracle_text', '')}" for f in faces)
+
+
+def _same_name(name: str, card: dict) -> bool:
+    norm = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())
+    target = norm(name)
+    names = [card.get("name", "")] + [f.get("name", "") for f in card.get("card_faces") or []]
+    names += [card.get("printed_name", "")]
+    return any(target and (target in norm(n) or norm(n) in target) for n in names if n)

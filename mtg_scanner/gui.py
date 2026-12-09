@@ -29,6 +29,7 @@ from .tab_decks import DecksTab
 from .recognize import NotRecognised, Recognizer
 from .scan_list import ScanList
 from .tags import Tagger
+from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
 
 PREVIEW_W = 520
@@ -62,6 +63,7 @@ class App:
         self._tag_job = None
         self.results: queue.Queue = queue.Queue()
 
+        self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
@@ -146,6 +148,11 @@ class App:
         self.reader_label.pack(side="left", padx=(0, 12))
         self.ai_button = T.button(header, "⬇  Set up local AI", self.open_ai_setup, primary=True, height=32)
         self._build_price_picker(header)
+        self.updates = Updates(self)
+        self.update_button = UpdateButton(header, self.updates, self.open_updates)
+        self.update_button.btn.pack(side="left", padx=(0, 10))   # (left: never squeezed by the header)
+        if self.settings.get("update_check", True):
+            self.root.after(4000, lambda: self.updates.check(quiet=True))
         self._show_reader(reader_name)    # header order: [activity] [Set up local AI] [reader pill]
 
     # ------------------------------------------------------------- prices
@@ -1151,6 +1158,16 @@ class App:
         self._images[key] = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
         label.configure(image=self._images[key], text="", fg_color="transparent")
         del old
+
+    def open_updates(self) -> None:
+        win = getattr(self, "_update_window", None)
+        try:
+            if win and win.win.winfo_exists():
+                win.win.lift()
+                return
+        except tk.TclError:
+            pass  # nosec B110 - it was closed; open a new one
+        self._update_window = UpdateWindow(self, self.updates)
 
     def _close_ai_changed(self) -> None:
         self.settings["close_ai_on_exit"] = bool(self.close_ai.get())

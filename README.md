@@ -98,6 +98,25 @@ Notes:
 - Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen2.5vl:3b`.
 - Your collection is kept in your user folder (`.mtg_scanner`), not next to the .exe, so rebuilding or moving the program never touches your cards.
 
+### Updating the app from GitHub
+
+The app can update itself from its GitHub repository, so you don't need to download a new zip and rebuild by hand.
+
+**One-time setup:** click **⟳** at the top (next to the tabs). The repository is private, so the app needs a read-only GitHub key:
+1. Click **Make a key** and sign in to GitHub.
+2. Under *Repository access* choose **Only select repositories → mtg-scanner**.
+3. Under *Permissions* set **Contents** to **Read-only**. Pick an expiry (up to a year).
+4. Click **Generate**, copy the key, paste it into the app and press **Save key**.
+
+On Windows the key is encrypted so that only your Windows account can read it, and it is only ever sent to GitHub. When it expires, the app tells you; make a new one the same way.
+
+**After that:** each time the app starts, it checks GitHub (turn this off in the same window). When there's a new version:
+- the **⟳** button turns into a purple **⬆**;
+- click it to see what's new, then **Update now**. The app downloads the new code and rebuilds itself, using the Python you installed for `build_windows.bat`. That takes about 5 minutes the first time and a minute or two after. You can keep scanning while it works;
+- when the button shows **↻**, click **Restart now**. The new version replaces the old .exe in the same place and starts.
+
+Your collection and settings aren't touched by updates. If a build fails, your current version keeps working, and the details are in `update\update-log.txt` in the `.mtg_scanner` folder. Windows may show "Windows protected your PC" again after an update, because every new build is a new unsigned program.
+
 ## Using it
 
 The app has three tabs: **Scan**, **Collection** and **Decks**.
@@ -220,6 +239,8 @@ mtg_scanner/
   identify.py    readers: local AI via Ollama, Tesseract OCR, optional Claude
   scryfall.py    Scryfall API client (rate-limited, caches images)
   collection.py  SQLite collection and binders, prices, CSV export
+  updater.py     checks GitHub, downloads and rebuilds new versions
+  update_window.py  the ⟳ button and the App updates window
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
   scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger

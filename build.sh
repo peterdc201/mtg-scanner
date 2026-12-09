@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 python3 -m venv .build-env
 source .build-env/bin/activate
 pip install --upgrade pip
-pip install -r requirements.txt pyinstaller
+pip install -r requirements.txt -c constraints.txt pyinstaller
 python -m PyInstaller --noconfirm --clean --onefile --windowed \
   --name "MTG Card Scanner" --icon assets/icon.png \
   --collect-data customtkinter run_scanner.py

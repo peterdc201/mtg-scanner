@@ -12,7 +12,20 @@ Scan Magic: The Gathering cards with a webcam. An AI vision model **running on y
 4. **Otherwise, read it.** The vision model running locally in Ollama reads the name, set and number. The picture then confirms the answer and picks the right printing, or overrules a misread when it clearly shows a different card. Tesseract OCR (title only) and Claude's cloud API are optional alternatives.
 5. **Add it.** Press Enter, or turn on *Auto-add confident matches* to scan a stack without touching the keyboard.
 
-## Setup (Windows, macOS or Linux)
+## Install on Windows (easiest)
+
+Double-click **`MTG Card Scanner Setup.exe`** and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup:
+- installs Python 3.12 from python.org if Python isn't on the PC yet, after checking the download is signed by the Python Software Foundation (if you already have Python 3.10 or newer, it uses that);
+- downloads the app's parts (OpenCV, NumPy, Pillow and more, about 100 MB) into the app's own folder, `%LOCALAPPDATA%\Programs\MTG Card Scanner`, in the exact versions the app is tested with;
+- adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*.
+
+Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, the details are in `install-log.txt` in the app's folder; running Setup again repairs the install. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
+
+Updates then come through the app's **⟳** button and take seconds (see *Updating the app from GitHub*).
+
+To make a new Setup.exe after changing the code, run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
+
+## Setup by hand (Windows, macOS or Linux)
 
 You need Python 3.10 or newer from python.org. On Windows, tick "Add to PATH" during install.
 
@@ -31,7 +44,7 @@ source .venv/bin/activate
 ```
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 ```
 
 ### Local AI (Ollama)
@@ -116,8 +129,8 @@ On Windows the key is encrypted so that only your Windows account can read it, a
 
 **After that:** each time the app starts, it checks GitHub (turn this off in the same window). When there's a new version:
 - the **⟳** button turns into a purple **⬆**;
-- click it to see what's new, then **Update now**. The app downloads the new code and rebuilds itself, using the Python you installed for `build_windows.bat`. That takes about 5 minutes the first time and a minute or two after. You can keep scanning while it works;
-- when the button shows **↻**, click **Restart now**. The new version replaces the old .exe in the same place and starts.
+- click it to see what's new, then **Update now**. Installed with Setup, the app just downloads the new code, which takes seconds. The .exe made with `build_windows.bat` rebuilds itself instead, using the Python you built it with: about 5 minutes the first time and a minute or two after. You can keep scanning while it works;
+- when the button shows **↻**, click **Restart now**. The new version takes the old one's place and starts.
 
 Your collection and settings aren't touched by updates. If a build fails, your current version keeps working, and the details are in `update\update-log.txt` in the `.mtg_scanner` folder. Windows may show "Windows protected your PC" again after an update, because every new build is a new unsigned program.
 
@@ -255,6 +268,8 @@ mtg_scanner/
   tab_collection.py, tab_decks.py   the Collection and Decks tabs
   cardview.py, theme.py             shared card preview, colours and widgets
 run_scanner.py                      entry point for the standalone program
+constraints.txt                     exact versions of the parts the app is tested with
+installer/                          Windows Setup.exe: setup.nsi, install.ps1, build_installer.sh
 build_windows.bat, build.sh         build the standalone program with PyInstaller
 assets/icon.ico, icon.png           program icon
 ```

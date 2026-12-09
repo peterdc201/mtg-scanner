@@ -290,7 +290,7 @@ def build(src: Path, data_dir: Path, progress: Progress) -> Path:
             _run(python + ["-m", "venv", str(env_dir)], log)
         progress("Getting the parts the app needs…", 0.25)
         _run([str(venv_python), "-m", "pip", "install", "--disable-pip-version-check", "-q",
-              "-r", str(src / "requirements.txt"), "pyinstaller"], log)
+              "-r", str(src / "requirements.txt"), *_constraints(src), "pyinstaller"], log)
         progress("Building the new version (a few minutes)…", 0.45)
         dist = work / f"dist-{src.name[4:]}"
         icon = src / "assets" / ("icon.ico" if sys.platform == "win32" else "icon.png")
@@ -303,6 +303,25 @@ def build(src: Path, data_dir: Path, progress: Progress) -> Path:
         raise UpdateError("The build finished but the new program is missing. Your current version still works.")
     progress("Ready to restart.", 1.0)
     return exe
+
+
+def _constraints(src: Path) -> list[str]:
+    c = src / "constraints.txt"
+    return ["-c", str(c)] if c.is_file() else []
+
+
+def prepare_source(src: Path, data_dir: Path, progress: Progress) -> Path:
+    """Installed with Setup (running from the code): fetch any new parts the new version needs."""
+    root = source_root()
+    same = all((src / f).is_file() and (root / f).is_file() and (src / f).read_bytes() == (root / f).read_bytes()
+               for f in ("requirements.txt", "constraints.txt"))
+    if not same:
+        progress("Getting the parts the new version needs…", 0.4)
+        with open(update_dir(data_dir) / "update-log.txt", "w", encoding="utf-8", errors="replace") as log:
+            _run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                  "-r", str(src / "requirements.txt"), *_constraints(src)], log)
+    progress("Ready to restart.", 1.0)
+    return src
 
 
 # -------------------------------------------------------------------- install

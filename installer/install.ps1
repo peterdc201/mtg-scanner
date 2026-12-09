@@ -1,0 +1,105 @@
+# Run by MTG Card Scanner Setup.exe after it has copied the app into <InstallDir>\app.
+# 1. finds Python 3.10+ with tkinter on this PC, or installs Python 3.12 from python.org
+#    (only after checking the download is signed by the Python Software Foundation);
+# 2. makes a private Python environment in <InstallDir>\env and installs the app's parts into it.
+# Everything it does is written to <InstallDir>\install-log.txt as well as the Setup window.
+param([Parameter(Mandatory = $true)][string]$InstallDir)
+
+# 'Continue': in Windows PowerShell 5 a program's warnings (pip prints some) would otherwise stop the script.
+# Steps that must not fail say -ErrorAction Stop themselves.
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'          # (the progress bar makes downloads very slow)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$PythonVersion = '3.12.10'
+$PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe"
+$Log = Join-Path $InstallDir 'install-log.txt'
+
+function Say([string]$text) {
+    Write-Output $text
+    Add-Content -Path $Log -Value $text -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
+function Test-Python([string[]]$cmd) {
+    # Python 3.10+ that has tkinter (the windows toolkit the app needs)?
+    $exe, $rest = $cmd
+    if ($exe -like '*\WindowsApps\*') { return $false }   # the Microsoft Store placeholder, not Python
+    try {
+        & $exe @rest -c "import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
+function Find-Python {
+    $candidates = @()
+    if (Get-Command py -ErrorAction SilentlyContinue) { $candidates += , @('py', '-3.12'); $candidates += , @('py', '-3') }
+    foreach ($v in '312', '313', '311', '310') {
+        foreach ($base in $env:LOCALAPPDATA, $env:ProgramFiles) {
+            if (-not $base) { continue }
+            foreach ($root in (Join-Path $base 'Programs\Python'), $base, (Join-Path $base 'Python')) {
+                $p = Join-Path $root "Python$v\python.exe"
+                if (Test-Path $p) { $candidates += , @($p) }
+            }
+        }
+    }
+    $onPath = Get-Command python -ErrorAction SilentlyContinue
+    if ($onPath) { $candidates += , @($onPath.Source) }
+    foreach ($c in $candidates) {
+        if (Test-Python $c) {
+            # turn "py -3" into the real python.exe, so the environment doesn't depend on the launcher
+            $exe, $rest = $c
+            $real = (& $exe @rest -c "import sys; print(sys.executable)").Trim()
+            if ($real -and (Test-Path $real)) { return $real }
+        }
+    }
+    return $null
+}
+
+try {
+    Set-Content -Path $Log -Value "MTG Card Scanner setup, $(Get-Date)" -Encoding UTF8 -ErrorAction Stop
+    $python = Find-Python
+    if ($python) {
+        Say "Using the Python already on this PC: $python"
+    } else {
+        Say "Python isn't installed yet. Downloading Python $PythonVersion from python.org..."
+        $setup = Join-Path $env:TEMP "python-$PythonVersion-amd64.exe"
+        Invoke-WebRequest -Uri $PythonUrl -OutFile $setup -UseBasicParsing -ErrorAction Stop
+        $sig = Get-AuthenticodeSignature -FilePath $setup -ErrorAction Stop
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Python Software Foundation*') {
+            Remove-Item $setup -Force -ErrorAction SilentlyContinue
+            throw "The Python download isn't signed by the Python Software Foundation, so it wasn't run."
+        }
+        Say 'Download checked (signed by the Python Software Foundation). Installing Python (about a minute)...'
+        $p = Start-Process -FilePath $setup -Wait -PassThru -ErrorAction Stop -ArgumentList @(
+            '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_launcher=1',
+            'Include_tcltk=1', 'Include_pip=1', 'Shortcuts=0', 'AssociateFiles=0')
+        Remove-Item $setup -Force -ErrorAction SilentlyContinue
+        if ($p.ExitCode -ne 0) { throw "Python's installer stopped with code $($p.ExitCode)." }
+        $python = Find-Python
+        if (-not $python) { throw 'Python was installed but cannot be found. Restart the PC and run Setup again.' }
+        Say "Python installed: $python"
+    }
+
+    $envDir = Join-Path $InstallDir 'env'
+    $envPython = Join-Path $envDir 'Scripts\python.exe'
+    if (-not (Test-Path $envPython) -or -not (Test-Python @($envPython))) {
+        if (Test-Path $envDir) { Remove-Item $envDir -Recurse -Force -ErrorAction Stop }
+        Say 'Making a private Python environment for the app...'
+        & $python -m venv $envDir 2>&1 | ForEach-Object { Say "$_" }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $envPython)) { throw 'Could not make the Python environment.' }
+    }
+
+    Say 'Downloading the parts the app needs (OpenCV, NumPy, Pillow and more: about 100 MB)...'
+    & $envPython -m pip install --disable-pip-version-check --no-input --upgrade pip 2>&1 | ForEach-Object { Say "$_" }
+    & $envPython -m pip install --disable-pip-version-check --no-input -r (Join-Path $InstallDir 'app\requirements.txt') -c (Join-Path $InstallDir 'app\constraints.txt') 2>&1 |
+        ForEach-Object { Say "$_" }
+    if ($LASTEXITCODE -ne 0) { throw 'Downloading the parts failed. Check the internet connection and run Setup again.' }
+
+    & $envPython -c "import cv2, numpy, PIL, requests, customtkinter" 2>&1 | ForEach-Object { Say "$_" }
+    if ($LASTEXITCODE -ne 0) { throw 'The parts were downloaded but the app cannot load them.' }
+    Say 'All done.'
+    exit 0
+} catch {
+    Say "SETUP FAILED: $($_.Exception.Message)"
+    exit 1
+}

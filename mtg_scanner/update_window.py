@@ -132,7 +132,9 @@ class Updates:
 
         def job():
             src = updater.download(key, sha, data_dir, progress)
-            self.events.put(("built", updater.build(src, data_dir, progress) if updater.is_frozen() else src))
+            ready = updater.build(src, data_dir, progress) if updater.is_frozen() \
+                else updater.prepare_source(src, data_dir, progress)
+            self.events.put(("built", ready))
 
         self._set(WORKING, "Starting…", 0.0)
         self._start(job)

@@ -257,30 +257,40 @@ def _clean_env() -> dict[str, str]:
 
 
 def find_python() -> list[str] | None:
-    """A Python 3.12+ that can build the program (the app's parts, NumPy in particular, need 3.12)."""
+    """A Python that can build the program: 3.12+ preferred (the tested versions of the app's parts
+    need it), else 3.10 or 3.11 (then pip picks versions of the parts that fit)."""
     candidates = [["py", "-3"], ["python"], ["python3"]] if sys.platform == "win32" else [["python3"], ["python"]]
+    if sys.platform == "win32":
+        candidates = [["py", "-3.13"], ["py", "-3.12"]] + candidates
     if not is_frozen():
         candidates.insert(0, [sys.executable])
     flags = 0x08000000 if sys.platform == "win32" else 0
+    fallback = None
     for cmd in candidates:
         if not shutil.which(cmd[0]):
             continue
         try:
-            out = subprocess.run(cmd + ["-c", "import sys; print(sys.version_info >= (3, 12))"],  # nosec B603
+            out = subprocess.run(cmd + ["-c", "import sys; print(sys.version_info[:2] >= (3, 12), "  # nosec B603
+                                        "sys.version_info[:2] >= (3, 10))"],
                                  capture_output=True, text=True, timeout=30, creationflags=flags)
         except (OSError, subprocess.SubprocessError):
             continue
-        if out.stdout.strip() == "True":
+        if out.returncode != 0:
+            continue
+        new, ok = (out.stdout.split() + ["", ""])[:2]
+        if new == "True":
             return cmd
-    return None
+        if ok == "True" and fallback is None:
+            fallback = cmd
+    return fallback
 
 
 def build(src: Path, data_dir: Path, progress: Progress) -> Path:
     """Build the program from the downloaded code, the same way build_windows.bat does."""
     python = find_python()
     if python is None:
-        raise UpdateError("Building the update needs Python 3.12 or newer from python.org. Install it "
-                          "(tick \"Add python.exe to PATH\") and try again.")
+        raise UpdateError("Building the update needs Python from python.org (3.12 or newer is best). Install "
+                          "it (tick \"Add python.exe to PATH\") and try again.")
     work = update_dir(data_dir)
     env_dir = work / "build-env"
     venv_python = env_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")

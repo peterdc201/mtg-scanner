@@ -14,16 +14,19 @@ Scan Magic: The Gathering cards with a webcam. An AI vision model **running on y
 
 ## Install on Windows (easiest)
 
-Download **[`MTG Card Scanner Setup.exe`](downloads/MTG%20Card%20Scanner%20Setup.exe)** from the `downloads` folder (on GitHub, open it and click the download button), double-click it and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup:
-- installs Python 3.12 from python.org if Python isn't on the PC yet, after checking the download is signed by the Python Software Foundation (if you already have Python 3.12 or newer, it uses that; an older Python is left alone);
-- downloads the app's parts (OpenCV, NumPy, Pillow and more, about 100 MB) into the app's own folder, `%LOCALAPPDATA%\Programs\MTG Card Scanner`, in the exact versions the app is tested with;
-- adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*.
+Download **[`MTG Card Scanner Setup.exe`](downloads/MTG%20Card%20Scanner%20Setup.exe)** from the `downloads` folder (on GitHub, open it and click the download button), double-click it and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup is small: it fetches everything itself.
 
-Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, the details are in `install-log.txt` in the app's folder; running Setup again repairs the install. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
+1. **GitHub key.** The repository is private, so Setup asks for a read-only GitHub key (the same one the app's updater uses). Click *Make a key on GitHub*, choose *Only select repositories → mtg-scanner*, set *Contents* to *Read-only*, create it and paste it in. Setup saves it, encrypted for your Windows user, so the app can update itself too. Installing again later? Leave the box empty and the saved key is used.
+2. Setup **downloads the newest version of the app** from GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner\app`.
+3. It installs **Python 3.12** from python.org if Python 3.12 or newer isn't on the PC yet, after checking the download is signed by the Python Software Foundation. An older Python is left alone.
+4. It downloads the app's parts (OpenCV, NumPy, Pillow and more, about 100 MB) into the app's own Python environment, in the exact versions the app is tested with (or versions that fit, if those can't be installed).
+5. It adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*. Leave **Start MTG Card Scanner** ticked on the last page to open it straight away.
 
-Updates then come through the app's **⟳** button and take seconds (see *Updating the app from GitHub*).
+Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, Setup says why, and the details are in `install-log.txt` in the app's folder (the key is never written there). Running Setup again repairs the install and brings the app up to date. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
 
-To make a new Setup.exe after changing the code, run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
+Updates then come through the app's **⟳** button and take seconds (see *Updating the app from GitHub*). An app installed by Setup doesn't need rebuilding to update, so no extra tools are needed.
+
+Setup.exe only needs remaking when the installer itself changes (`installer/`): run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
 
 ## Setup by hand (Windows, macOS or Linux)
 

@@ -175,6 +175,7 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
   - *All cards* searches every card on Scryfall, including ones you don't own yet.
   - Double-click a card, or use **+ Main** / **+ Side**.
 - **Import list:** paste a decklist from Moxfield, Archidekt, MTGO or Arena, and the app shows straight away what you already have.
+- **Import from a Moxfield link:** in *Import list*, paste the deck's Moxfield link and press **Open in Moxfield**. The deck opens in your browser. There, open **Export** (in the ⋯ *More* menu) and click **Copy for MTGA** or **Copy plain text**. The app notices the copied list and imports it by itself, commander and sideboard included. (Moxfield doesn't let apps download decks directly, so the app uses your copy instead.)
 - **Status column:**
   - **✓ Have**: you own enough free copies.
   - **⇄ In other deck**: you own it, but a built deck is using it.

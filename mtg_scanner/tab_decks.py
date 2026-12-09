@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import threading
+import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
@@ -10,7 +12,7 @@ import customtkinter as ctk
 from . import theme as T
 from .cardview import CardView
 from .collection import row_to_card
-from .decks import BOARD_LABEL, FORMATS, Decks, import_decklist
+from .decks import BOARD_LABEL, FORMATS, Decks, import_decklist, looks_like_decklist, moxfield_deck_url, parse_decklist
 from .tags import ALL_TAGS, TAGS
 
 STATUS = {  # status -> (label, table tag)
@@ -353,11 +355,69 @@ class DecksTab(ctk.CTkFrame):
                 self.after(0, done)
             threading.Thread(target=work, daemon=True).start()
 
-        T.text_dialog(self.app.root, "Import decklist",
-                      hint="Paste a list from Moxfield, Archidekt, MTGO or Arena. One card per line, e.g. "
-                           "“4 Lightning Bolt” or “1 Sol Ring (C21) 263”. Headings like Commander, "
-                           "Deck and Sideboard are understood.",
-                      buttons=[("Import", do_import, True)])
+        ui: dict = {}
+
+        def moxfield_row(body):
+            T.section(body, "From a Moxfield link").pack(anchor="w")
+            row = ctk.CTkFrame(body, fg_color="transparent")
+            row.pack(fill="x", pady=(4, 2))
+            ui["link"] = T.entry(row, "https://moxfield.com/decks/…")
+            ui["link"].pack(side="left", fill="x", expand=True)
+            ui["link"].bind("<Return>", lambda e: open_moxfield())
+            T.button(row, "Open in Moxfield", open_moxfield, primary=True, width=150).pack(side="left", padx=(8, 0))
+            ui["note"] = ctk.CTkLabel(body, text="Paste the deck's link and press Open in Moxfield.", font=T.F(12),
+                                      text_color=T.MUTED, anchor="w", justify="left", wraplength=500)
+            ui["note"].pack(fill="x", pady=(0, 12))
+            T.section(body, "Or paste the list").pack(anchor="w", pady=(0, 4))
+            clip = _clipboard(self.app.root)
+            if moxfield_deck_url(clip):                      # a link already copied: fill it in
+                ui["link"].insert(0, moxfield_deck_url(clip))
+
+        def note(text, color=T.MUTED):
+            ui["note"].configure(text=text, text_color=color)
+
+        def open_moxfield():
+            url = moxfield_deck_url(ui["link"].get()) or moxfield_deck_url(win.box.get("1.0", "end"))
+            if not url:
+                note("That isn't a Moxfield deck link. It looks like https://moxfield.com/decks/…", T.ERROR)
+                return
+            webbrowser.open(url)                             # only ever moxfield.com/decks/<id>
+            ui["seen"], ui["until"] = _clipboard(self.app.root), time.time() + 600
+            note("On Moxfield, open Export (in the ⋯ More menu), then click Copy for MTGA or Copy plain "
+                 "text. The list comes in here and imports by itself.", T.BUSY)
+            if not ui.get("watching"):
+                ui["watching"] = True
+                watch()
+
+        def watch():
+            """Wait for a decklist to be copied, then import it."""
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if time.time() > ui["until"]:
+                ui["watching"] = False
+                note("Stopped waiting. Press Open in Moxfield to try again, or paste the list below.")
+                return
+            clip = _clipboard(self.app.root)
+            if clip != ui["seen"] and looks_like_decklist(clip):
+                cards = sum(e["qty"] for e in parse_decklist(clip))
+                if cards:
+                    win.box.delete("1.0", "end")
+                    win.box.insert("1.0", clip)
+                    note(f"Got {cards} cards from Moxfield. Importing…", T.OK)
+                    win.after(600, lambda: do_import(win.box, win))
+                    return
+            ui["seen"] = clip
+            win.after(700, watch)
+
+        win = T.text_dialog(self.app.root, "Import decklist",
+                            hint="Import a deck straight from its Moxfield link, or paste a list from Moxfield, "
+                                 "Archidekt, MTGO or Arena: one card per line, e.g. “4 Lightning Bolt” or "
+                                 "“1 Sol Ring (C21) 263”. Headings like Commander, Deck and Sideboard are understood.",
+                            buttons=[("Import", do_import, True)], top=moxfield_row)
+        win.geometry("580x680")
 
     def export_deck(self) -> None:
         deck = self.decks.get(self.deck_id) if self.deck_id else None
@@ -494,3 +554,10 @@ class DecksTab(ctk.CTkFrame):
                 self.decks.add_card(deck_id, card, 1, board)
                 self.after(0, self._changed)
         threading.Thread(target=work, daemon=True).start()
+
+
+def _clipboard(root) -> str:
+    try:
+        return str(root.clipboard_get())[:200_000]
+    except tk.TclError:          # empty, or not text
+        return ""

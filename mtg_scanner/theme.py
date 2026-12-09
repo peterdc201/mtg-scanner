@@ -347,8 +347,9 @@ def form_dialog(root, heading: str, fields: list[dict], ok_text="OK") -> dict | 
     return result or None
 
 
-def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=()) -> None:
-    """A window with a big text box. buttons: [(label, fn(text_widget, window), primary)]."""
+def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=(), top=None):
+    """A window with a big text box. buttons: [(label, fn(text_widget, window), primary)].
+    top(body), if given, adds widgets above the box. The window's .box is the text box."""
     win = ctk.CTkToplevel(root)
     win.title(heading)
     win.geometry("560x620")
@@ -360,9 +361,12 @@ def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=()) 
     if hint:
         ctk.CTkLabel(body, text=hint, font=F(12), text_color=MUTED, justify="left",
                      anchor="w", wraplength=500).pack(fill="x", pady=(4, 10))
+    if top:
+        top(body)
     box = ctk.CTkTextbox(body, fg_color=SURFACE, text_color=TEXT, font=(_family, 12),
                          corner_radius=10, border_width=1, border_color=BORDER)
     box.pack(fill="both", expand=True)
+    win.box = box
     box.insert("1.0", text)
     row = ctk.CTkFrame(body, fg_color="transparent")
     row.pack(fill="x", pady=(14, 0))

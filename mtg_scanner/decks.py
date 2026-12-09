@@ -292,6 +292,27 @@ _LINE_RE = re.compile(
     r"(?:\s+\*[A-Za-z]+\*)*\s*$")                   # optional *F* / *E* markers
 
 
+_MOXFIELD_RE = re.compile(r"(?:https?://)?(?:www\.)?moxfield\.com/decks/([A-Za-z0-9_-]{6,40})(?![A-Za-z0-9_-])")
+
+
+def moxfield_deck_url(text: str) -> str | None:
+    """The deck page a Moxfield link points to (cleaned up), or None if there's no Moxfield deck link."""
+    m = _MOXFIELD_RE.search(text or "")
+    return f"https://moxfield.com/decks/{m.group(1)}" if m else None
+
+
+_QTY_LINE = re.compile(r"^(?:SB:\s*)?\d+\s*[xX]?\s+\S")
+
+
+def looks_like_decklist(text: str) -> bool:
+    """True for a copied decklist (nearly every card line starts with a count), not any old text."""
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    lines = [ln for ln in lines if ln and not ln.startswith(("//", "#"))
+             and ln.rstrip(":").strip().lower() not in _HEADERS]
+    counted = sum(1 for ln in lines if _QTY_LINE.match(ln))
+    return counted >= 1 and counted >= 0.9 * len(lines)
+
+
 def parse_decklist(text: str) -> list[dict]:
     """Parse a pasted decklist. Returns [{qty, name, set, number, board}]."""
     entries, board, saw_header = [], "main", False
@@ -302,7 +323,7 @@ def parse_decklist(text: str) -> list[dict]:
             if not saw_header and entries and board == "main":
                 board = "side"
             continue
-        if line.startswith(("//", "#")):
+        if line.startswith(("//", "#", "http://", "https://", "www.")):
             continue
         key = line.rstrip(":").strip().lower()
         if key in _HEADERS:

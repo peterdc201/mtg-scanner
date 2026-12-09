@@ -143,7 +143,7 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
 - **Selecting several cards:** Ctrl-click (⌘-click on a Mac) to pick cards one by one, Shift-click to pick a range. Condition and *Remove* also work on the whole selection.
 - **Editing:** select a card to see it, set its condition, or *Remove* it.
 - **How many you own:** **−** / **+** change every selected card by one copy. **Quantity…** (also in the right-click menu) lets you *add* or *remove* any number of copies, or *set* the exact number you own. It works on one card or a whole selection. If a card would drop to 0, it asks before removing it.
-- **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder in a format Moxfield and Deckbox can import, with prices from the market you chose.
+- **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder (or every binder, on *All binders*) in ManaBox's CSV layout. Moxfield, Archidekt, Deckbox, Dragon Shield, TCGplayer and most other collection sites can import that. Each card carries its Scryfall ID, so the exact printing comes across. The *Purchase price* column holds today's price from the market you chose (left empty for Cardhoarder tix).
 
 ### Decks
 - **+ New deck:** give it a name and format. Commander decks aim for 100 cards, other formats for 60.

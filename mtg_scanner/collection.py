@@ -109,6 +109,14 @@ _OLD_COLS = ("scryfall_id, name, set_code, set_name, collector_number, rarity, l
 _CARD_COLS = _OLD_COLS + ", keywords, back_image_url, price_eur_foil, price_tix"
 
 
+MANABOX_HEADER = ["Binder Name", "Binder Type", "Name", "Set code", "Set name", "Collector number", "Foil",
+                  "Rarity", "Quantity", "ManaBox ID", "Scryfall ID", "Purchase price", "Misprint", "Altered",
+                  "Condition", "Language", "Purchase price currency"]
+MANABOX_CONDITION = {"NM": "near_mint", "LP": "excellent", "MP": "good", "HP": "played", "DMG": "poor"}
+# Scryfall's language codes where ManaBox writes them differently
+MANABOX_LANGUAGE = {"zhs": "zh_CN", "zht": "zh_TW"}
+
+
 def _csv_safe(value):
     """Stop spreadsheet apps treating a cell as a formula (CSV injection)."""
     if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
@@ -453,13 +461,21 @@ class Collection:
         return n
 
     def export_csv(self, path: Path, binder_id: int | None = None) -> None:
-        """Export in a format Moxfield / Deckbox / most collection sites can import."""
+        """Export in ManaBox's CSV layout, which Moxfield, Archidekt, Deckbox, Dragon Shield,
+        TCGplayer and most other collection sites can import."""
         rows = self.list(sort="set", binder_id=binder_id)
+        currency = self.prices.market.currency.upper()
+        currency = currency if currency in ("USD", "EUR") else ""     # (MTGO tix aren't money)
         with open(path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["Count", "Name", "Edition", "Collector Number", "Condition",
-                        "Language", "Foil", f"Price {self.prices.market.currency.upper()}", "Scryfall ID"])
+            w.writerow(MANABOX_HEADER)
             for r in rows:
-                w.writerow([r["quantity"], _csv_safe(r["name"]), (r["set_code"] or "").lower(),
-                            r["collector_number"], r["condition"], r["lang"], "foil" if r["foil"] else "",
-                            r["unit_price"] or "", r["scryfall_id"]])
+                price = r["unit_price"] if currency and r["unit_price"] is not None else ""
+                w.writerow([_csv_safe(r["binder"]), "binder", _csv_safe(r["name"]),
+                            (r["set_code"] or "").upper(), _csv_safe(r["set_name"] or ""),
+                            r["collector_number"] or "", "foil" if r["foil"] else "normal",
+                            (r["rarity"] or "").lower(), r["quantity"], "", r["scryfall_id"],
+                            price if price == "" else f"{price:.2f}", "false", "false",
+                            MANABOX_CONDITION.get(r["condition"], "near_mint"),
+                            MANABOX_LANGUAGE.get(r["lang"] or "en", r["lang"] or "en"),
+                            currency if price != "" else ""])

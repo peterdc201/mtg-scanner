@@ -472,4 +472,5 @@ class CollectionTab(ctk.CTkFrame):
                                             initialfile=f"mtg_{name}.csv")
         if path:
             self.col.export_csv(Path(path), self.current_binder())
-            messagebox.showinfo("Export", f"Saved {path}")
+            messagebox.showinfo("Export", f"Saved {path}\n\nIt's in ManaBox's CSV format, which Moxfield, Archidekt, "
+                                "Deckbox and most other collection sites can import.")

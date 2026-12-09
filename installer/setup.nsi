@@ -3,7 +3,7 @@
 ;
 ; What it does on the user's PC (no administrator rights needed):
 ;   - copies the app's code into %LOCALAPPDATA%\Programs\MTG Card Scanner\app
-;   - runs install.ps1: finds Python 3.10+ or installs Python 3.12 from python.org (signature-checked),
+;   - runs install.ps1: finds Python 3.12+ or installs Python 3.12 from python.org (signature-checked),
 ;     makes a private Python environment and downloads the app's parts into it
 ;   - adds Desktop and Start menu shortcuts, and an uninstaller in Windows' "Installed apps"
 
@@ -85,7 +85,14 @@ Section "Install"
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\install.ps1" -InstallDir "$INSTDIR"'
   Pop $0
   ${If} $0 != "0"
-    MessageBox MB_ICONSTOP "Setup couldn't finish. The details are in:$\r$\n$INSTDIR\install-log.txt$\r$\n$\r$\nCheck your internet connection and run Setup again."
+    StrCpy $1 "Something went wrong while setting up Python."
+    ClearErrors
+    FileOpen $2 "$INSTDIR\install-error.txt" r
+    ${IfNot} ${Errors}
+      FileRead $2 $1
+      FileClose $2
+    ${EndIf}
+    MessageBox MB_ICONSTOP "Setup couldn't finish:$\r$\n$\r$\n$1$\r$\n$\r$\nEverything it did is in:$\r$\n$INSTDIR\install-log.txt"
     Abort "Setup couldn't finish."
   ${EndIf}
 

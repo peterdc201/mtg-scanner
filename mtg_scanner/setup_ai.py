@@ -35,7 +35,7 @@ SIGNER = "Ollama"          # the Windows installer must carry a valid signature 
 # Models offered in the setup window: (label, model, approx download in GB)
 MODELS = [
     ("Best accuracy · 6 GB", DEFAULT_LOCAL_MODEL, 6.0),
-    ("Lighter / older PCs · 3 GB", "qwen2.5vl:3b", 3.2),
+    ("Faster · lighter PCs · 3 GB", "qwen2.5vl:3b", 3.2),
 ]
 
 Progress = Callable[[str, float | None], None]   # (message, fraction 0..1 or None)

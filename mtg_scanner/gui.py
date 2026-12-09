@@ -86,6 +86,7 @@ class App:
         self._ollama_proc = None      # an Ollama this app started
         try:
             self.reader, reader_name = make_reader(reader_pref, model, ollama_url)
+            self._warm_up_reader()
         except RuntimeError as e:
             self.reader, reader_name = None, "No reader"
             err = str(e)
@@ -299,10 +300,16 @@ class App:
             return
         self._ai_window = AISetupWindow(self)
 
+    def _warm_up_reader(self) -> None:
+        """Load the local AI into memory in the background, so the first card is read without waiting."""
+        if hasattr(self.reader, "warm_up"):
+            threading.Thread(target=self.reader.warm_up, daemon=True).start()
+
     def reload_reader(self, model: str | None = None, offer_setup: bool = False) -> bool:
         """Switch to the local AI once it's running (after setup or after starting Ollama)."""
         try:
             self.reader, name = make_reader(self.reader_pref, model, self.ollama_url)
+            self._warm_up_reader()
         except RuntimeError as e:
             self._show_reader("No reader")
             if offer_setup:

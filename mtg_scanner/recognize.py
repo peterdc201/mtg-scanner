@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
@@ -70,6 +71,7 @@ class Recognizer:
 
     def _rank(self, photo, pool: dict[str, tuple[str, str, str]]) -> list[Match]:
         """Point-match the photo against every candidate picture. pool: key -> (id, name, normal url)."""
+        self._fetch([url for _, _, url in pool.values()])
         out = []
         for key, (sid, name, url) in pool.items():
             ref = self._reference(key, url)
@@ -78,6 +80,20 @@ class Recognizer:
             n = max(self.points.inliers(photo[0], ref), self.points.inliers(photo[1], ref))
             out.append(Match(n, key, sid, name, url))
         return sorted(out, key=lambda m: -m.points)
+
+    def _fetch(self, urls: list[str]) -> None:
+        """Download the pictures that aren't cached yet, several at once instead of one after another."""
+        cached = getattr(self.scryfall, "cached_image", None)
+        todo = [u for u in dict.fromkeys(urls) if u and not (cached and cached(u))]
+        if len(todo) < 2:
+            return
+        def get(url):
+            try:
+                self.scryfall.image_path_for_url(url)
+            except Exception:  # nosec B110 - _reference tries again, and skips it if it still fails
+                pass
+        with ThreadPoolExecutor(max_workers=min(8, len(todo))) as pool:
+            list(pool.map(get, todo))
 
     @staticmethod
     def _runner_up(ranked: list[Match], best: Match) -> int:

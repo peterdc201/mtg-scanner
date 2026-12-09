@@ -261,6 +261,11 @@ With it, cards are recognised from their artwork and frame, so blurry or tiny te
 ### Camera tuning
 The app uses your webcam's highest resolution (up to 1080p). The first time you hold a card under a camera, it **tunes the camera** for about 10 seconds: it tries focus positions and, if there's glare or the card is dark, a few exposure levels, and keeps whatever gives the clearest picture. Hold the card still while it does. The result is remembered per camera; press **Tune** next to the camera menu to do it again (e.g. after moving the lamp). Many cheap webcams don't allow manual focus or exposure: then the app says so and relies on its picture cleanup.
 
+### Faster scanning
+- **Download the picture index** (*Picture matching* on the Scan tab, once). Cards it recognises by their picture don't need the AI at all, which takes a fraction of a second instead of several.
+- The local AI stays loaded for 30 minutes after a scan, and it starts loading as soon as the app opens. So only the very first card after a long break waits for it.
+- On a PC without a strong graphics card, the **Faster** model in *Set up local AI* (qwen2.5vl 3B) reads cards about twice as fast as the default, a little less accurately.
+
 ### Tips for good scans
 - Use a plain background. A mid-grey or coloured playmat is best: on a black playmat, black-bordered cards blend in.
 - In dim light, or when a card's black border blends into the table, the scanner still finds the whole card. It spots the coloured frame inside the border and adds the border's usual width.

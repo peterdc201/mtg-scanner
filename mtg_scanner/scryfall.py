@@ -230,7 +230,8 @@ class Scryfall:
                 return None
             if len(resp.content) > MAX_IMAGE_BYTES:
                 return None
-            tmp = path.with_suffix(".part")  # write then rename: no half-written cache files
+            # write then rename: no half-written cache files (one temp name per thread: downloads run in parallel)
+            tmp = path.with_suffix(f".{threading.get_ident()}.part")
             tmp.write_bytes(resp.content)
             tmp.replace(path)
         return path

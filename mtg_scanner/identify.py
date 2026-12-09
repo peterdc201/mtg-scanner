@@ -129,6 +129,13 @@ def _jpeg_b64(image_bgr: np.ndarray) -> str:
 # Local vision model through Ollama (https://ollama.com)
 # ---------------------------------------------------------------------------
 DEFAULT_LOCAL_MODEL = "qwen2.5vl:7b"
+KEEP_ALIVE = "30m"           # keep the model in memory between scans (Ollama's own default is 5 minutes)
+AI_SIZE = (504, 704)         # picture size sent to the AI: about a third less to look at than the full
+                             # 630 x 880 card, still big enough to read the set code and number
+# The local AI's answer: the same as SCHEMA but without "notes", which the app writes itself.
+# Every word the AI writes costs time, so it isn't asked for free text.
+LOCAL_SCHEMA = {**SCHEMA, "properties": {k: v for k, v in SCHEMA["properties"].items() if k != "notes"},
+                "required": [k for k in SCHEMA["required"] if k != "notes"]}
 # Families of Ollama models that can see images, best first.
 VISION_FAMILIES = ("qwen3-vl", "qwen2.5vl", "gemma3", "llama3.2-vision", "minicpm-v", "llava")
 
@@ -165,16 +172,27 @@ class OllamaReader:
         raise RuntimeError("No vision model installed in Ollama. Run: "
                            f"ollama pull {DEFAULT_LOCAL_MODEL}")
 
+    def warm_up(self) -> None:
+        """Load the model into memory now, so the first scan doesn't wait for it (run in the background)."""
+        try:
+            self.requests.post(f"{self.url}/api/generate", timeout=300,
+                               json={"model": self.model, "keep_alive": KEEP_ALIVE})
+        except Exception:  # nosec B110 - only a head start; the first scan loads it otherwise
+            pass
+
     def read(self, image_bgr: np.ndarray) -> CardReading:
+        small = cv2.resize(image_bgr, AI_SIZE, interpolation=cv2.INTER_AREA) \
+            if image_bgr.shape[1] > AI_SIZE[0] else image_bgr
         resp = self.requests.post(f"{self.url}/api/chat", timeout=300, json={
             "model": self.model,
             "stream": False,
-            "format": SCHEMA,            # Ollama structured output: reply must match the schema
-            "options": {"temperature": 0},
+            "keep_alive": KEEP_ALIVE,
+            "format": LOCAL_SCHEMA,      # Ollama structured output: reply must match the schema
+            "options": {"temperature": 0, "num_predict": 200},   # the answer is ~60 words; never ramble on
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": "Identify this card. Reply with JSON only.",
-                 "images": [_jpeg_b64(image_bgr)]},
+                 "images": [_jpeg_b64(small)]},
             ],
         })
         if resp.status_code != 200:

@@ -22,6 +22,12 @@ function Say([string]$text) {
     Add-Content -Path $Log -Value $text -Encoding UTF8 -ErrorAction SilentlyContinue
 }
 
+function Note([string]$text) {
+    # like Say, but safe inside functions that return a value (prints to the window, not the output)
+    Write-Host $text
+    Add-Content -Path $Log -Value $text -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
 function Test-Python([string[]]$cmd) {
     # Python 3.12+ that has tkinter (the windows toolkit the app needs)? The app's parts (NumPy
     # in particular) need 3.12 or newer, so an older Python is left alone and 3.12 is installed.
@@ -48,12 +54,23 @@ function Find-Python {
     $onPath = Get-Command python -ErrorAction SilentlyContinue
     if ($onPath) { $candidates += , @($onPath.Source) }
     foreach ($c in $candidates) {
-        if (Test-Python $c) {
-            # turn "py -3" into the real python.exe, so the environment doesn't depend on the launcher
-            $exe, $rest = $c
-            $real = (& $exe @rest -c "import sys; print(sys.executable)").Trim()
-            if ($real -and (Test-Path $real)) { return $real }
-        }
+        $ok = Test-Python $c
+        Note "  Python check: $($c -join ' ') -> $(if ($ok) { 'usable' } else { 'not usable (needs 3.12+ with tkinter)' })"
+        if (-not $ok) { continue }
+        $exe, $rest = $c
+        if (-not $rest -and $exe -like '*.exe' -and (Test-Path $exe)) { return $exe }
+        # "py -3.12" etc.: ask Python where its python.exe is, so the environment doesn't depend on the
+        # launcher. It writes the answer to a file (printed output can get lost when Setup runs this).
+        $where = Join-Path $env:TEMP "mtg-scanner-python-path.txt"
+        Remove-Item $where -Force -ErrorAction SilentlyContinue
+        try {
+            & $exe @rest -c "import sys; open(sys.argv[1], 'w', encoding='utf-8').write(sys.executable)" $where 2>$null | Out-Null
+            $real = [string](Get-Content -Path $where -Raw -ErrorAction Stop)
+        } catch { $real = '' }
+        Remove-Item $where -Force -ErrorAction SilentlyContinue
+        $real = $real.Trim()
+        if ($real -and (Test-Path $real)) { return $real }
+        Note "  (couldn't find where that Python is installed)"
     }
     return $null
 }
@@ -65,7 +82,7 @@ try {
     if ($python) {
         Say "Using the Python already on this PC: $python"
     } else {
-        Say "Python isn't installed yet. Downloading Python $PythonVersion from python.org..."
+        Say "No Python 3.12 or newer on this PC. Downloading Python $PythonVersion from python.org (any older Python is left as it is)..."
         $setup = Join-Path $env:TEMP "python-$PythonVersion-amd64.exe"
         try {
             Invoke-WebRequest -Uri $PythonUrl -OutFile $setup -UseBasicParsing -ErrorAction Stop

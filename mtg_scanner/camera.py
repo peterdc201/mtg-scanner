@@ -73,9 +73,92 @@ def _edge_masks(gray: np.ndarray):
         yield cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
 
 
+# Black-bordered cards: from the outer edge to the coloured frame is about 2.45 mm at the sides
+# and top, and about 6.2 mm at the bottom (where the set and artist line sit). In dim light that
+# black border blends into a dark table, and the outline found is the frame inside it.
+CARD_MM = (63.0, 88.0)
+BORDER_MM = {"left": 2.45, "right": 2.45, "top": 2.45, "bottom": 6.2}
+_UNIT = 200                   # pixels per card width in the straightened view
+EDGE_STEP, EDGE_T, EDGE_SIDES = 2.0, 8.0, 3   # faintest edge accepted, its certainty, sides needed
+
+
+def _step(prof: np.ndarray, j: int, w: int = 3) -> tuple[float, float]:
+    """Brightness step at column j over all rows: (mean step, how sure: a t-value)."""
+    step = prof[:, j + 1:j + 1 + w].mean(axis=1) - prof[:, max(0, j - w):j].mean(axis=1)
+    return float(step.mean()), abs(float(step.mean())) / (float(step.std()) / np.sqrt(len(step)) + 1e-6)
+
+
+def _grow_to_border(gray: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """If the outline is the coloured frame inside a dark border, return the card's real edge."""
+    px = _UNIT / CARD_MM[0]                                 # pixels per mm in the straightened view
+    uw, uh = _UNIT, int(_UNIT * CARD_MM[1] / CARD_MM[0])
+    m = int(10 * px)                                        # look up to 10 mm outside each side
+    dst = np.float32([[m, m], [m + uw, m], [m + uw, m + uh], [m, m + uh]])
+    to_view = cv2.getPerspectiveTransform(corners.astype(np.float32), dst)
+    view = cv2.warpPerspective(gray, to_view, (uw + 2 * m, uh + 2 * m), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    # Each side as rows of pixels crossing the outline, from 3 mm inside to 10 mm outside
+    # (middle 70% of the side only, away from the corners). Column `inn` is the outline.
+    inn = int(3 * px)
+    y0, y1, x0, x1 = m + int(0.15 * uh), m + int(0.85 * uh), m + int(0.15 * uw), m + int(0.85 * uw)
+    lines = {"left": view[y0:y1, m + inn::-1], "right": view[y0:y1, m + uw - inn:],
+             "top": view[m + inn::-1, x0:x1].T, "bottom": view[m + uh - inn:, x0:x1].T}
+    interior = float(np.median(view[m + uh // 5:m + 4 * uh // 5, m + uw // 5:m + 4 * uw // 5]))
+    found, hidden, frame_at = {}, [], {}
+    for side, line in lines.items():
+        expect = BORDER_MM[side] * px
+        # 1. where exactly is the frame's edge? the strongest step within 1.5 mm of the outline
+        near = range(inn - int(1.5 * px), inn + int(1.5 * px))
+        fe = max(near, key=lambda j: abs(_step(line, j)[0]))
+        frame_at[side] = fe - inn
+        inside = line[:, fe - int(1.5 * px):fe - 1].mean()
+        # 2. the border's outer edge: the surest step 0.4–1.5 border widths further out
+        lo = 0.65 if side == "bottom" else 0.45                  # (the bottom border holds the set/artist line)
+        best = None
+        # (start where the step's "before" window is clear of the frame edge's blur)
+        for j in range(fe + max(int(lo * expect), 7), min(fe + int(1.5 * expect), line.shape[1] - 5)):
+            d, t = _step(line, j)
+            if abs(d) >= EDGE_STEP and t >= EDGE_T and (best is None or t > best[1]):
+                best = (j, t)
+        if best is not None:
+            band = line[:, fe + 2:best[0]]
+            even = side == "bottom" or band.std() < 25           # (the bottom band has text on it)
+            if band.mean() < inside and even:                    # a band darker than the frame: a border
+                found[side] = (best[0] - fe) / expect
+                continue
+        # 3. no edge out there: a dark band, the same as everything beyond it, around a lighter
+        #    frame? Then the border is there but invisible against the table.
+        band = line[:, fe + int(0.6 * expect):fe + int(1.0 * expect)]       # (past the frame edge's blur)
+        beyond = line[:, fe + int(1.3 * expect):fe + int(1.3 * expect) + int(2 * px)]
+        if beyond.size and band.mean() < 0.6 * max(interior, 1) and \
+                abs(band.mean() - beyond.mean()) < 3 + 0.2 * band.mean() and \
+                inside > band.mean() + max(6.0, 0.15 * interior) and inside > 1.8 * band.mean():
+            hidden.append(side)
+    if len(found) >= EDGE_SIDES:
+        typical = float(np.median(list(found.values())))
+        scale = {s: found.get(s, typical) for s in BORDER_MM}
+    elif len(found) + len(hidden) >= 3 and len(hidden) >= 2:
+        scale = {s: found.get(s, 1.0) for s in BORDER_MM}  # border can't be seen: assume the usual width
+    else:
+        return corners
+    k = {s: frame_at[s] + scale[s] * BORDER_MM[s] * px for s in BORDER_MM}
+    grown = np.float32([[m - k["left"], m - k["top"]], [m + uw + k["right"], m - k["top"]],
+                        [m + uw + k["right"], m + uh + k["bottom"]], [m - k["left"], m + uh + k["bottom"]]])
+    back = cv2.perspectiveTransform(grown[None], np.linalg.inv(to_view))[0]
+    h, w = gray.shape[:2]
+    if back.min() < 1 or back[:, 0].max() > w - 2 or back[:, 1].max() > h - 2:
+        return corners                                     # would run off the picture
+    return back.astype(corners.dtype)
+
+
 def find_card(frame: np.ndarray, min_area_frac: float = 0.06) -> np.ndarray | None:
     """Return the 4 ordered corners of the most card-like contour, or None."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    found = _find_outline(frame, gray, min_area_frac)
+    return None if found is None else _grow_to_border(gray, found)
+
+
+def _find_outline(frame: np.ndarray, gray: np.ndarray, min_area_frac: float) -> np.ndarray | None:
     for i, mask in enumerate(_edge_masks(gray)):
         # the strict pass keeps the outermost shapes; the forgiving ones also look inside others
         mode = cv2.RETR_EXTERNAL if i == 0 else cv2.RETR_LIST

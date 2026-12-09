@@ -8,6 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from .prices import Prices
 from .scryfall import back_image_url, card_text, image_url
 
 SCHEMA = """
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS cards (
     price_usd REAL,
     price_usd_foil REAL,
     price_eur REAL,
+    price_eur_foil REAL,
+    price_tix REAL,
     image_url TEXT,
     back_image_url TEXT,                   -- '' = no different back, NULL = not known yet
     scryfall_url TEXT,
@@ -74,6 +77,8 @@ CREATE TABLE IF NOT EXISTS deck_cards (
     colors TEXT,
     cmc REAL,
     price_usd REAL,
+    price_eur REAL,
+    price_tix REAL,
     image_url TEXT,
     back_image_url TEXT,
     scryfall_url TEXT,
@@ -101,7 +106,7 @@ _OLD_COLS = ("scryfall_id, name, set_code, set_name, collector_number, rarity, l
              "condition, mana_cost, type_line, oracle_text, colors, cmc, price_usd, "
              "price_usd_foil, price_eur, image_url, scryfall_url, added_at, updated_at")
 # Columns copied when a card moves between binders.
-_CARD_COLS = _OLD_COLS + ", keywords, back_image_url"
+_CARD_COLS = _OLD_COLS + ", keywords, back_image_url, price_eur_foil, price_tix"
 
 
 def _csv_safe(value):
@@ -135,7 +140,8 @@ def card_fields(card: dict) -> dict:
         "keywords": ", ".join(card.get("keywords") or []),
         "colors": "".join(colors or []), "cmc": card.get("cmc"),
         "price_usd": _price(card, "usd"), "price_usd_foil": _price(card, "usd_foil"),
-        "price_eur": _price(card, "eur"), "image_url": image_url(card),
+        "price_eur": _price(card, "eur"), "price_eur_foil": _price(card, "eur_foil"),
+        "price_tix": _price(card, "tix"), "image_url": image_url(card),
         "back_image_url": back_image_url(card), "scryfall_url": card.get("scryfall_uri"),
     }
 
@@ -143,16 +149,15 @@ def card_fields(card: dict) -> dict:
 def row_to_card(row) -> dict:
     """Turn a stored row back into a Scryfall-shaped dict, for display."""
     r = dict(row)
-    usd = r.get("price_usd")
+    money = lambda k: f"{r[k]:.2f}" if r.get(k) else None
     return {
         "id": r.get("scryfall_id"), "name": r.get("name"), "mana_cost": r.get("mana_cost"),
         "type_line": r.get("type_line"), "oracle_text": r.get("oracle_text"),
         "keywords": [k for k in (r.get("keywords") or "").split(", ") if k],
         "set": (r.get("set_code") or "").lower(), "set_name": r.get("set_name") or "",
         "collector_number": r.get("collector_number"), "rarity": r.get("rarity") or "",
-        "prices": {"usd": f"{usd:.2f}" if usd else None,
-                   "usd_foil": f"{r['price_usd_foil']:.2f}" if r.get("price_usd_foil") else None,
-                   "eur": f"{r['price_eur']:.2f}" if r.get("price_eur") else None},
+        "prices": {"usd": money("price_usd"), "usd_foil": money("price_usd_foil"),
+                   "eur": money("price_eur"), "eur_foil": money("price_eur_foil"), "tix": money("price_tix")},
         "image_uris": {"normal": r.get("image_url")} if r.get("image_url") else {},
         "back_image_url": r.get("back_image_url"),   # None = not known yet (older rows)
         "scryfall_uri": r.get("scryfall_url"),
@@ -175,6 +180,7 @@ class Collection:
         self.db.row_factory = sqlite3.Row
         # The UI thread and background jobs (price updates, imports) share one connection.
         self.lock = threading.RLock()
+        self.prices = Prices()            # the app replaces this with the user's choice
         self._migrate()
 
     def _migrate(self) -> None:
@@ -189,9 +195,11 @@ class Collection:
         self.db.executescript(SCHEMA)
         for table in ("cards", "deck_cards"):
             have = [r[1] for r in self.db.execute(f"PRAGMA table_info({table})")]
-            for col in ("keywords", "back_image_url"):   # added with tagging / card flipping
-                if col not in have:
-                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+            added = {"keywords": "TEXT", "back_image_url": "TEXT",       # tagging, card flipping
+                     "price_eur": "REAL", "price_eur_foil": "REAL", "price_tix": "REAL"}   # price markets
+            for col, kind in added.items():
+                if col not in have and not (table == "deck_cards" and col == "price_eur_foil"):
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
         if not self.db.execute("SELECT 1 FROM binders WHERE id=?", (MAIN_BINDER,)).fetchone():
             self.db.execute("INSERT INTO binders (id, name, created_at) VALUES (?, 'Main', ?)",
                             (MAIN_BINDER, _now()))
@@ -285,6 +293,15 @@ class Collection:
         self.db.commit()
 
     @locked
+    def set_quantity(self, row_id: int, quantity: int) -> None:
+        """Set how many copies a row holds; 0 or less removes it."""
+        if quantity <= 0:
+            self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
+        else:
+            self.db.execute("UPDATE cards SET quantity=?, updated_at=? WHERE id=?", (quantity, _now(), row_id))
+        self.db.commit()
+
+    @locked
     def set_condition(self, row_id: int, condition: str) -> None:
         self.db.execute("UPDATE cards SET condition=? WHERE id=?", (condition, row_id))
         self.db.commit()
@@ -321,8 +338,7 @@ class Collection:
             args.append(tag)
         return self.db.execute(
             f"""SELECT c.*, b.name AS binder,
-                       CASE WHEN c.foil=1 THEN COALESCE(c.price_usd_foil, c.price_usd)
-                            ELSE c.price_usd END AS unit_price,
+                       {self.prices.sql_unit_price("c")} AS unit_price,
                        (SELECT COALESCE(SUM(dc.quantity), 0) FROM deck_cards dc
                           JOIN decks d ON d.id = dc.deck_id
                          WHERE d.built = 1 AND dc.name = c.name COLLATE NOCASE) AS in_decks
@@ -336,10 +352,8 @@ class Collection:
         where, args = ("WHERE binder_id = ?", (binder_id,)) if binder_id is not None else ("", ())
         row = self.db.execute(
             f"""SELECT COUNT(DISTINCT name) AS uniq, COALESCE(SUM(quantity),0) AS total,
-                      COALESCE(SUM(quantity * CASE WHEN foil=1
-                          THEN COALESCE(price_usd_foil, price_usd, 0)
-                          ELSE COALESCE(price_usd, 0) END), 0) AS value
-               FROM cards {where}""", args).fetchone()  # nosec B608 - fixed WHERE clause
+                      COALESCE(SUM(quantity * COALESCE({self.prices.sql_unit_price("")}, 0)), 0) AS value
+               FROM cards {where}""", args).fetchone()  # nosec B608 - fixed WHERE clause and column names
         return row["uniq"], row["total"], row["value"]
 
     # ---------------------------------------------------------------- tags
@@ -427,9 +441,11 @@ class Collection:
             with self.lock:
                 for card in found:
                     usd, foil, eur = _price(card, "usd"), _price(card, "usd_foil"), _price(card, "eur")
-                    self.db.execute("UPDATE cards SET price_usd=?, price_usd_foil=?, price_eur=? "
-                                    "WHERE scryfall_id=?", (usd, foil, eur, card["id"]))
-                    self.db.execute("UPDATE deck_cards SET price_usd=? WHERE scryfall_id=?", (usd, card["id"]))
+                    eur_foil, tix = _price(card, "eur_foil"), _price(card, "tix")
+                    self.db.execute("UPDATE cards SET price_usd=?, price_usd_foil=?, price_eur=?, price_eur_foil=?, "
+                                    "price_tix=? WHERE scryfall_id=?", (usd, foil, eur, eur_foil, tix, card["id"]))
+                    self.db.execute("UPDATE deck_cards SET price_usd=?, price_eur=?, price_tix=? WHERE scryfall_id=?",
+                                    (usd, eur, tix, card["id"]))
                     n += 1
                 self.db.commit()
             if progress:
@@ -442,7 +458,7 @@ class Collection:
         with open(path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["Count", "Name", "Edition", "Collector Number", "Condition",
-                        "Language", "Foil", "Price USD", "Scryfall ID"])
+                        "Language", "Foil", f"Price {self.prices.market.currency.upper()}", "Scryfall ID"])
             for r in rows:
                 w.writerow([r["quantity"], _csv_safe(r["name"]), (r["set_code"] or "").lower(),
                             r["collector_number"], r["condition"], r["lang"], "foil" if r["foil"] else "",

@@ -9,6 +9,7 @@ import customtkinter as ctk
 from PIL import Image, ImageEnhance
 
 from . import theme as T
+from .prices import MARKETS, Prices
 from .scryfall import card_faces_with_images, card_text, image_url
 
 FLIP_FRAMES = 9       # frames for each half of the turn (about a third of a second in all)
@@ -37,9 +38,10 @@ def flip_faces(card: dict) -> list[dict]:
 
 class CardView(ctk.CTkFrame):
     def __init__(self, master, scryfall, image_size=(250, 348), compact=False, empty_text="No card selected",
-                 tags_for=None, remember_back=None):
+                 tags_for=None, remember_back=None, prices: Prices | None = None):
         super().__init__(master, fg_color="transparent")
         self.scryfall = scryfall
+        self.price_choice = prices or Prices()
         self.tags_for = tags_for          # callable: card name -> list of tag labels
         self.remember_back = remember_back  # callable(scryfall_id, back url or "") for stored cards
         self._faces: list[dict] = []      # front and back, for cards with a different back
@@ -82,13 +84,17 @@ class CardView(ctk.CTkFrame):
 
         self.prices = ctk.CTkFrame(self, fg_color="transparent", width=1, height=1)
         self.prices.pack(fill="x", pady=(8, 0))
+        self.other_prices = ctk.CTkLabel(self, text="", font=T.F(11), text_color=T.MUTED, anchor="w",
+                                         justify="left", wraplength=wrap)
+        if not compact:
+            self.other_prices.pack(fill="x", pady=(4, 0))
         self.chips = ctk.CTkFrame(self, fg_color="transparent", width=1, height=1)
         self.chips.pack(fill="x", pady=(6, 0))
         self._wrap = wrap
 
         self.oracle = None
         if not compact:
-            self.oracle = ctk.CTkTextbox(self, height=90, fg_color=T.SURFACE, text_color=T.TEXT, font=T.F(12),
+            self.oracle = ctk.CTkTextbox(self, height=60, fg_color=T.SURFACE, text_color=T.TEXT, font=T.F(12),
                                          corner_radius=10, wrap="word", border_width=0)
             self.oracle.pack(fill="both", expand=True, pady=(10, 0))
             self.oracle.configure(state="disabled")
@@ -114,18 +120,7 @@ class CardView(ctk.CTkFrame):
         self.rarity.configure(text=f"  {rarity.upper()}  " if rarity else "",
                               fg_color=T.RARITY.get(rarity, "transparent") if rarity else "transparent")
 
-        for w in self.prices.winfo_children():
-            w.destroy()
-        prices = card.get("prices") or {}
-        for label, key, sym in [("USD", "usd", "$"), ("FOIL", "usd_foil", "$"), ("EUR", "eur", "€")]:
-            val = prices.get(key)
-            if self.compact and not val:
-                continue
-            chip = ctk.CTkFrame(self.prices, fg_color=T.SURFACE, corner_radius=8)
-            chip.pack(side="left", padx=(0, 6))
-            ctk.CTkLabel(chip, text=label, font=T.F(10, "bold"), text_color=T.MUTED).pack(side="left", padx=(10, 4), pady=3)
-            ctk.CTkLabel(chip, text=f"{sym}{val}" if val else "—", font=T.F(12, "bold"),
-                         text_color=T.OK if val else T.MUTED).pack(side="left", padx=(0, 10))
+        self.refresh_prices()
 
         self.show_tags(card)
         if self.oracle is not None:
@@ -134,6 +129,37 @@ class CardView(ctk.CTkFrame):
             self.oracle.insert("1.0", card_text(card) or "")
             self.oracle.configure(state="disabled")
         self.note.configure(text=note)
+
+    def refresh_prices(self) -> None:
+        """Price chips for the chosen market, and a line with the other markets for comparison."""
+        for w in self.prices.winfo_children():
+            w.destroy()
+        self.other_prices.configure(text="")
+        if not self.card:
+            return
+        pc = self.price_choice
+        normal, foil = pc.card_prices(self.card)
+        chips = [(pc.market.short, normal)]
+        if pc.market.foil_key:
+            chips.append(("FOIL", foil))
+        for label, val in chips:
+            if self.compact and val is None:
+                continue
+            chip = ctk.CTkFrame(self.prices, fg_color=T.SURFACE, corner_radius=8)
+            chip.pack(side="left", padx=(0, 6))
+            ctk.CTkLabel(chip, text=label, font=T.F(10, "bold"), text_color=T.MUTED).pack(side="left", padx=(10, 4), pady=3)
+            ctk.CTkLabel(chip, text=pc.money(val), font=T.F(12, "bold"),
+                         text_color=T.OK if val is not None else T.MUTED).pack(side="left", padx=(0, 10))
+        others = []
+        for m in MARKETS:
+            if m is pc.market:
+                continue
+            p = (self.card.get("prices") or {}).get(m.key)
+            try:
+                others.append(f"{m.label.split(' (')[0]} {Prices.format(float(p), m.currency)}")
+            except (TypeError, ValueError):
+                pass
+        self.other_prices.configure(text="Also: " + "  ·  ".join(others) if others else "")
 
     def _show_face_text(self) -> None:
         """Name, mana cost and type of the face that is showing."""
@@ -274,6 +300,7 @@ class CardView(ctk.CTkFrame):
         for lbl in (self.name, self.type, self.set, self.note):
             lbl.configure(text="")
         self.rarity.configure(text="", fg_color="transparent")
+        self.other_prices.configure(text="")
         for frame in (self.mana, self.prices, self.chips):
             for w in frame.winfo_children():
                 w.destroy()

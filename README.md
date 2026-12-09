@@ -111,9 +111,27 @@ The app has three tabs: **Scan**, **Collection** and **Decks**.
 | Add | **Enter** or *Add to collection*. The *Condition* and *Foil* settings apply. |
 | Wrong printing | *Other printing* lists every printing on Scryfall. |
 | Add without camera | *Add by name…* |
-| Mistake | *Undo last* removes the most recently added card. |
+| Mistake | *Undo last* (under *Recently added*) removes the most recently added card. |
 
 The camera only scans while the Scan tab is open, so cards on the table won't get scanned while you're building decks.
+
+#### Keep scanning mode (for piles of cards)
+Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep feeding cards under the camera, and each one goes into the **scan list** instead of straight into your collection:
+
+1. **Swap cards.** Put a card down, wait for "→ scan list", then lift it away or simply slide the next card on top.
+2. **Same card again?** For another copy of the same card, lift the first one away before putting the next down, or press **+** in the list afterwards. (Sliding an identical card on top looks like the same card still lying there, so it isn't counted twice.)
+3. **Check the list.** Identical cards stack up (e.g. 4× Lightning Bolt). Cards the scanner wasn't sure about are marked **⚠** in amber; click any card to see it large and compare it with the real one.
+4. **Fix mistakes:**
+   - **−** / **+** change how many.
+   - **Remove** (or the Delete key) drops a false scan.
+   - **✦ Foil** marks or unmarks foils.
+   - **Fix…** changes it to the right card by name.
+   - **Other printing** (under the card) picks the right set.
+
+   You can select several cards in the list at once.
+5. **Add all** puts the whole list into the binder chosen under *Adding to*; the button shows how many cards and what they're worth. If some cards are still marked ⚠, it asks first.
+
+The scan list is saved as you go, so closing the app (or a crash) doesn't lose it: it's still there next time. **Clear** empties it without adding anything. The *Foil* and *Condition* settings stay on for every card you scan until you change them. Your mode choice is remembered.
 
 ### Collection
 - **Binders:** split the collection into binders (Main, Trade, Rares…). *All binders* shows everything. Use **+ New binder**, **Rename** and **Delete** to manage them; deleting a binder moves its cards back to Main.
@@ -123,8 +141,9 @@ The camera only scans while the Scan tab is open, so cards on the table won't ge
   - **Right-click** a card (or a selection): *Move to binder ▸* lists your binders, plus *New binder…* to make one and move the cards into it in one go. *Move some copies…* moves only part of a stack.
   - **Move to binder…** button below the table: for one card it asks how many copies; for several it moves them all.
 - **Selecting several cards:** Ctrl-click (⌘-click on a Mac) to pick cards one by one, Shift-click to pick a range. Condition and *Remove* also work on the whole selection.
-- **Editing:** select a card to see it, change its quantity (− / +), set its condition, or *Remove* it.
-- **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder in a format Moxfield and Deckbox can import.
+- **Editing:** select a card to see it, set its condition, or *Remove* it.
+- **How many you own:** **−** / **+** change every selected card by one copy. **Quantity…** (also in the right-click menu) lets you *add* or *remove* any number of copies, or *set* the exact number you own. It works on one card or a whole selection. If a card would drop to 0, it asks before removing it.
+- **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder in a format Moxfield and Deckbox can import, with prices from the market you chose.
 
 ### Decks
 - **+ New deck:** give it a name and format. Commander decks aim for 100 cards, other formats for 60.
@@ -156,6 +175,19 @@ Tags appear as purple chips (keywords in grey) under the card preview. In **Coll
 
 Tagging runs in the background (progress shows in the header). Scryfall allows only about two searches a second, so the first run on a large collection takes a few minutes (roughly a minute per 60 different cards). After that only newly added cards are tagged. **Re-check tags** in the Collection tab redoes all of them, for example after Scryfall updates its tags.
 
+### Prices: choose your market and currency
+The **PRICES** box at the top of the window has two drop-downs, and the app remembers your choice:
+
+- **Market:**
+  - **TCGplayer (USD)**: the US market.
+  - **Cardmarket (EUR)**: the European market.
+  - **Cardhoarder (MTGO, tix)**: Magic Online prices in event tickets.
+- **Currency:** show the prices in your own money: kroner, pounds, Swiss francs, yen and others. Dollars and euros are converted with the European Central Bank's daily exchange rates. These are fetched once a day and kept, so the conversion still works offline. If they can't be fetched, prices are shown in the market's own currency until they can.
+
+The chosen market is used everywhere: card previews, the collection and binder values, sorting by value, deck prices and the missing-cards shopping list. The card preview also shows the other markets in a small *Also:* line, so you can compare vendors at a glance. Foils use the market's foil price where it has one.
+
+All three markets' prices come from Scryfall, updated once a day (Cardmarket's figure is its trend price, not the cheapest listing). The first time you switch market, cards saved by an older version get their missing prices fetched automatically.
+
 ### Flipping double-faced cards
 Cards with a different picture on the back (transform cards, modal double-faced cards, battles, reversible cards, double-faced tokens) get a **⟲ Flip** button at the bottom of their picture, in the Scan, Collection and Decks tabs. Click it and the card turns over to show the back, with its name, mana cost and type. Click again to turn it back. Cards that print both halves on the front (split cards like *Fire // Ice*, adventures, flip cards) have no back picture, so they get no button.
 
@@ -170,7 +202,8 @@ With it, cards are recognised from their artwork and frame, so blurry or tiny te
 The app uses your webcam's highest resolution (up to 1080p). The first time you hold a card under a camera, it **tunes the camera** for about 10 seconds: it tries focus positions and, if there's glare or the card is dark, a few exposure levels, and keeps whatever gives the clearest picture. Hold the card still while it does. The result is remembered per camera; press **Tune** next to the camera menu to do it again (e.g. after moving the lamp). Many cheap webcams don't allow manual focus or exposure: then the app says so and relies on its picture cleanup.
 
 ### Tips for good scans
-- Use a plain, dark background (a black playmat is ideal) so the card edges stand out.
+- Use a plain background. A mid-grey or coloured playmat is best: on a black playmat, black-bordered cards blend in.
+- In dim light, or when a card's black border blends into the table, the scanner still finds the whole card. It spots the coloured frame inside the border and adds the border's usual width.
 - Use even light and avoid glare, especially on foils and sleeves.
 - Fill about a third of the frame with the card. Mount the webcam above the table, pointing down.
 - The outline is green when a card is found and orange while it is being read.
@@ -187,6 +220,8 @@ mtg_scanner/
   identify.py    readers: local AI via Ollama, Tesseract OCR, optional Claude
   scryfall.py    Scryfall API client (rate-limited, caches images)
   collection.py  SQLite collection and binders, prices, CSV export
+  prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
+  scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger
   decks.py       decks, availability (have / in use / missing), decklist import/export
   gui.py         main window and the Scan tab

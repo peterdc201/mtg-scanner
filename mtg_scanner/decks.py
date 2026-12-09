@@ -15,7 +15,7 @@ FORMATS = ["Commander", "Standard", "Pioneer", "Modern", "Legacy", "Vintage", "P
 BOARDS = ("commander", "main", "side")
 BOARD_LABEL = {"commander": "Commander", "main": "Main deck", "side": "Sideboard"}
 _DECK_FIELDS = ("name", "scryfall_id", "set_code", "set_name", "collector_number", "rarity",
-                "mana_cost", "type_line", "oracle_text", "keywords", "colors", "cmc", "price_usd",
+                "mana_cost", "type_line", "oracle_text", "keywords", "colors", "cmc", "price_usd", "price_eur", "price_tix",
                 "image_url", "back_image_url", "scryfall_url")
 
 
@@ -128,8 +128,9 @@ class Decks:
 
     @locked
     def add_from_collection(self, deck_id: int, name: str, quantity: int = 1, board: str = "main") -> bool:
-        row = self.db.execute("SELECT * FROM cards WHERE name=? COLLATE NOCASE ORDER BY price_usd LIMIT 1",
-                              (name,)).fetchone()
+        col = self.c.prices.market.col    # cheapest printing in the chosen market (fixed column names)
+        row = self.db.execute(f"SELECT * FROM cards WHERE name=? COLLATE NOCASE "  # nosec B608
+                              f"ORDER BY {col} IS NULL, {col} LIMIT 1", (name,)).fetchone()
         if not row:
             return False
         self.add_fields(deck_id, dict(row), quantity, board)
@@ -202,7 +203,7 @@ class Decks:
         real = [l for l in lines if l.status != "basic"]
         needed = sum(l.quantity for l in real)
         have = sum(l.have for l in real)
-        cost = sum(l.missing * (l.row.get("price_usd") or 0) for l in real)
+        cost = sum(l.missing * (self.c.prices.row_price(l.row, foil=False) or 0) for l in real)
         return DeckSummary(main, side, deck_size_target(deck["format"]), needed, have, needed - have, cost)
 
     @locked
@@ -215,6 +216,7 @@ class Decks:
                       MAX(c.mana_cost) AS mana_cost, MAX(c.image_url) AS image_url,
                       MAX(c.back_image_url) AS back_image_url, MAX(c.scryfall_id) AS scryfall_id,
                       MAX(c.oracle_text) AS oracle_text, MIN(c.price_usd) AS price_usd,
+                      MIN(c.price_eur) AS price_eur, MIN(c.price_tix) AS price_tix,
                       MAX(c.keywords) AS keywords,
                       MAX(c.set_code) AS set_code, MAX(c.set_name) AS set_name, MAX(c.rarity) AS rarity,
                       MAX(c.collector_number) AS collector_number, MAX(c.scryfall_url) AS scryfall_url,
@@ -271,7 +273,7 @@ class Decks:
         need: dict[str, list] = {}
         for l in self.lines(deck_id):
             if l.missing > 0:
-                n = need.setdefault(l.name, [0, l.row.get("price_usd") or 0])
+                n = need.setdefault(l.name, [0, self.c.prices.row_price(l.row, foil=False) or 0])
                 n[0] += l.missing
         total = sum(q * p for q, p in need.values())
         text = "\n".join(f"{q} {name}" for name, (q, _) in sorted(need.items()))

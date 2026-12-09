@@ -87,7 +87,7 @@ class DecksTab(ctk.CTkFrame):
         self.table = T.Table(body, [
             ("qty", "QTY", 44, "center", False), ("name", "NAME", 190, "w", True),
             ("type", "TYPE", 160, "w", True), ("have", "HAVE", 60, "center", False),
-            ("status", "STATUS", 140, "w", False), ("price", "USD", 62, "e", False)])
+            ("status", "STATUS", 140, "w", False), ("price", self.app.prices.code, 62, "e", False)])
         self.table.pack(fill="both", expand=True, pady=(12, 0))
         self.table.on_select(self.on_select_line)
         self.table.tree.bind("<Delete>", lambda e: self.remove_line())
@@ -137,11 +137,14 @@ class DecksTab(ctk.CTkFrame):
         T.button(row, "+ Main", lambda: self.add_result("main"), primary=True).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         T.button(row, "+ Side", lambda: self.add_result("side")).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.preview = CardView(body, self.app.scryfall, image_size=(150, 209), compact=True,
+        self.preview = CardView(body, self.app.scryfall, prices=self.app.prices, image_size=(150, 209), compact=True,
                                 tags_for=self.app.tags_for, remember_back=self.app.collection.set_back_image)
         self.preview.pack(fill="x")
 
     # ---------------------------------------------------------- deck list
+    def prices_changed(self) -> None:
+        self.table.tree.heading("price", text=self.app.prices.code)
+
     def refresh(self) -> None:
         decks = self.decks.list()
         for w in self.deck_list.winfo_children():
@@ -218,10 +221,10 @@ class DecksTab(ctk.CTkFrame):
             label, tag = STATUS[l.status]
             if l.status == "in_use":
                 label = f"⇄ In other deck ({l.used_elsewhere})"
-            price = l.row.get("price_usd")
+            price = self.app.prices.row_price(l.row, foil=False)
             self.table.add(l.id, (l.quantity, l.name, l.row.get("type_line") or "",
                                   "—" if l.status == "basic" else f"{l.have}/{l.quantity}", label,
-                                  f"{price:.2f}" if price else "—"), tags=(tag,))
+                                  self.app.prices.number(price)), tags=(tag,))
             self._lines[str(l.id)] = l
         if keep:
             self.table.select(keep)
@@ -246,7 +249,7 @@ class DecksTab(ctk.CTkFrame):
                                T.OK if s.main == s.target else T.TEXT)
         self.tiles["owned"].set(f"{s.owned_pct}%")
         self.tiles["missing"].set(str(s.missing), T.ERROR if s.missing else T.OK)
-        self.tiles["cost"].set(f"${s.missing_cost:,.2f}")
+        self.tiles["cost"].set(self.app.prices.money(s.missing_cost))
 
     def _line(self):
         iid = self.table.selected()
@@ -389,7 +392,8 @@ class DecksTab(ctk.CTkFrame):
                     f.write(box.get("1.0", "end"))
 
         T.text_dialog(self.app.root, f"Missing for {deck['name']}", text,
-                      hint=f"About ${total:,.2f} at Scryfall's lowest listed USD prices. Paste this list "
+                      hint=f"About {self.app.prices.money(total)} at {self.app.prices.market.label.split(' (')[0]} "
+                           "prices. Paste this list "
                            "into a store's mass-entry box to buy them.",
                       buttons=[("Save…", save, False), ("Copy", copy, True)])
 

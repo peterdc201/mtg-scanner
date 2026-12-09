@@ -16,6 +16,7 @@ from .tags import ALL_TAGS
 
 ALL = "All binders"
 ANY_TAG = "Any tag"
+ADD_COPIES, REMOVE_COPIES, SET_COPIES = "Add copies", "Remove copies", "Set number owned to"
 NEW_BINDER = "+ New binder…"
 
 
@@ -76,7 +77,7 @@ class CollectionTab(ctk.CTkFrame):
             ("type", "TYPE", 170, "w", True), ("set", "SET", 52, "center", False),
             ("num", "#", 48, "center", False), ("foil", "FOIL", 44, "center", False),
             ("cond", "COND", 54, "center", False), ("binder", "BINDER", 100, "w", False),
-            ("decks", "IN DECKS", 84, "center", False), ("price", "USD", 66, "e", False)], multi=True)
+            ("decks", "IN DECKS", 84, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True)
         self.table.pack(fill="both", expand=True)
         self.table.on_select(self.on_select)
         tree = self.table.tree
@@ -94,7 +95,8 @@ class CollectionTab(ctk.CTkFrame):
         actions = ctk.CTkFrame(body, fg_color="transparent")
         actions.pack(fill="x", pady=(12, 0))
         T.button(actions, "−", lambda: self.bump(-1), width=40).pack(side="left")
-        T.button(actions, "+", lambda: self.bump(1), width=40).pack(side="left", padx=6)
+        T.button(actions, "+", lambda: self.bump(1), width=40).pack(side="left", padx=(6, 0))
+        T.button(actions, "Quantity…", self.change_quantity, width=86).pack(side="left", padx=6)
         T.button(actions, "Move to binder…", self.move, width=130).pack(side="left")
         self.cond = tk.StringVar(value="NM")
         T.segmented(actions, CONDITIONS, self.cond, command=self.set_condition, height=36).pack(side="left", padx=6)
@@ -105,13 +107,16 @@ class CollectionTab(ctk.CTkFrame):
 
         sbody = ctk.CTkFrame(side, fg_color="transparent")
         sbody.pack(fill="both", expand=True, padx=18, pady=18)
-        self.preview = CardView(sbody, app.scryfall, image_size=(250, 348), tags_for=app.tags_for,
+        self.preview = CardView(sbody, app.scryfall, prices=app.prices, image_size=(250, 348), tags_for=app.tags_for,
                                 remember_back=app.collection.set_back_image)
         self.preview.pack(fill="both", expand=True)
 
     # ---------------------------------------------------------------- data
     def current_binder(self) -> int | None:
         return self.binder_ids.get(self.binder.get())
+
+    def prices_changed(self) -> None:
+        self.table.tree.heading("price", text=self.app.prices.code)
 
     def refresh(self) -> None:
         binders = self.col.binders()
@@ -128,7 +133,7 @@ class CollectionTab(ctk.CTkFrame):
         counts = dict(self.col.tag_counts(bid))
         self.tag_menu.configure(values=[ANY_TAG] + [f"{t}  ({counts[t]})" if t in counts else t for t in ALL_TAGS])
         for r in self.col.list(self.search.get().strip(), self.sort.get(), bid, tag):
-            price = f"{r['unit_price']:.2f}" if r["unit_price"] is not None else "—"
+            price = self.app.prices.number(r["unit_price"])
             in_decks = r["in_decks"] or 0
             self.table.add(r["id"], (r["quantity"], r["name"], r["type_line"] or "", r["set_code"],
                                      r["collector_number"], "✦" if r["foil"] else "", r["condition"],
@@ -139,7 +144,7 @@ class CollectionTab(ctk.CTkFrame):
         uniq, total, value = self.col.totals(bid)
         self.tiles["total"].set(f"{total:,}")
         self.tiles["uniq"].set(f"{uniq:,}")
-        self.tiles["value"].set(f"${value:,.2f}")
+        self.tiles["value"].set(self.app.prices.money(value))
         self.tiles["decks"].set(f"{self.col.reserved_total():,}")
 
     def _selected_row(self):
@@ -173,10 +178,50 @@ class CollectionTab(ctk.CTkFrame):
 
     # ------------------------------------------------------------- actions
     def bump(self, delta: int) -> None:
-        row = self._selected_row()
-        if row:
-            self.col.change_quantity(row["id"], delta)
-            self.app.data_changed()
+        """− / +: one copy more or less of every selected card."""
+        rows = self._selected_rows()
+        if rows:
+            self._apply_quantities(rows, [r["quantity"] + delta for r in rows])
+
+    def change_quantity(self) -> None:
+        """Add, remove or set the number of copies owned, for every selected card."""
+        rows = self._selected_rows()
+        if not rows:
+            self._flash("Select one or more cards first")
+            return
+        if len(rows) == 1:
+            r = rows[0]
+            head = f"{r['name'].split(' // ')[0]}: you have {r['quantity']}"
+        else:
+            head = f"{len(rows)} cards selected ({sum(r['quantity'] for r in rows)} copies)"
+        res = T.form_dialog(self.app.root, "Change quantity", [
+            {"key": "how", "label": head, "kind": "choice",
+             "options": [ADD_COPIES, REMOVE_COPIES, SET_COPIES]},
+            {"key": "n", "label": "How many", "kind": "number", "default": 1}], ok_text="Apply")
+        if not res:
+            return
+        n = max(0, res["n"])
+        new = {ADD_COPIES: [r["quantity"] + n for r in rows], REMOVE_COPIES: [r["quantity"] - n for r in rows],
+               SET_COPIES: [n for _ in rows]}[res["how"]]
+        self._apply_quantities(rows, new)
+
+    def _apply_quantities(self, rows, new: list[int]) -> None:
+        gone = [r for r, q in zip(rows, new) if q <= 0]
+        if gone:
+            what = (f"{gone[0]['name'].split(' // ')[0]}" if len(gone) == 1 else f"{len(gone)} cards")
+            if not messagebox.askyesno("Remove", f"That leaves 0 of {what}, which removes "
+                                       f"{'it' if len(gone) == 1 else 'them'} from your collection. Continue?"):
+                return
+        for r, q in zip(rows, new):
+            if q != r["quantity"]:
+                self.col.set_quantity(r["id"], q)
+        self.app.data_changed()
+        still = [str(r["id"]) for r, q in zip(rows, new) if q > 0]
+        if still:
+            self.table.tree.selection_set(still)
+            self.on_select()
+        else:
+            self.preview.clear()
 
     def remove(self) -> None:
         rows = self._selected_rows()
@@ -273,6 +318,7 @@ class CollectionTab(ctk.CTkFrame):
         for c in CONDITIONS:
             cond.add_command(label=c, command=lambda c=c: self.set_condition(c))
         m.add_cascade(label="Condition", menu=cond)
+        m.add_command(label="Change quantity…", command=self.change_quantity)
         m.add_separator()
         m.add_command(label="Remove…", command=self.remove)
         try:

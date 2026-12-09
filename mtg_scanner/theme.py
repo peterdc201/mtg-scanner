@@ -15,9 +15,31 @@ STRIPE = "#1a1d25"
 BORDER = "#2a2f3a"
 TEXT = "#e8eaf0"
 MUTED = "#8a92a6"
-ACCENT = "#7c5cff"
-ACCENT_HOVER = "#6747f0"
-ACCENT_SOFT = "#2a2350"
+# The colour of buttons, switches, selections and progress bars. Users pick one in Settings.
+#   accent / hover: filled buttons etc.   text: writing on them   soft / tint: tag chips
+#   seg / seg_hover: the selected part of a segmented control (light text sits on it)
+#   deep: a darker shade light text stays readable on
+ACCENTS = {
+    "Purple": dict(accent="#7c5cff", hover="#6747f0", text="#ffffff", soft="#2a2350", tint="#c9bcff",
+                   seg="#7c5cff", seg_hover="#6747f0", deep="#5b44c9"),
+    "Blue": dict(accent="#3b82f6", hover="#2563eb", text="#ffffff", soft="#1a2a47", tint="#b4d0ff",
+                 seg="#3b82f6", seg_hover="#2563eb", deep="#2c5fb8"),
+    "Green": dict(accent="#22a55a", hover="#1b8a4a", text="#ffffff", soft="#173325", tint="#a6e9c0",
+                  seg="#22a55a", seg_hover="#1b8a4a", deep="#1d7a45"),
+    "Red": dict(accent="#e5484d", hover="#c93a3f", text="#ffffff", soft="#3a1c21", tint="#ffc0c3",
+                seg="#e5484d", seg_hover="#c93a3f", deep="#a8363a"),
+    "White": dict(accent="#eceef3", hover="#c9cdd6", text="#14161b", soft="#2c3038", tint="#f6f7fa",
+                  seg="#4b5263", seg_hover="#5a6274", deep="#4b5263"),
+}
+ACCENT_NAME = "Purple"
+ACCENT = ACCENTS["Purple"]["accent"]
+ACCENT_HOVER = ACCENTS["Purple"]["hover"]
+ACCENT_TEXT = ACCENTS["Purple"]["text"]
+ACCENT_SOFT = ACCENTS["Purple"]["soft"]
+ACCENT_TINT = ACCENTS["Purple"]["tint"]
+ACCENT_SEG = ACCENTS["Purple"]["seg"]
+ACCENT_SEG_HOVER = ACCENTS["Purple"]["seg_hover"]
+ACCENT_DEEP = ACCENTS["Purple"]["deep"]
 OK = "#2fd17c"
 BUSY = "#f5a524"
 ERROR = "#ff5c6c"
@@ -64,7 +86,7 @@ def panel(master, **kw) -> ctk.CTkFrame:
 
 def button(master, text, command, primary=False, danger=False, **kw) -> ctk.CTkButton:
     if primary:
-        style = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#fff")
+        style = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ACCENT_TEXT)
     elif danger:
         style = dict(fg_color=SURFACE, hover_color="#3a1d24", text_color=ERROR, border_width=1, border_color=BORDER)
     else:
@@ -90,7 +112,7 @@ def switch(master, text, variable, command=None) -> ctk.CTkSwitch:
 
 def segmented(master, values, variable=None, command=None, **kw) -> ctk.CTkSegmentedButton:
     return ctk.CTkSegmentedButton(master, values=values, variable=variable, command=command,
-                                  font=F(12, "bold"), selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
+                                  font=F(12, "bold"), selected_color=ACCENT_SEG, selected_hover_color=ACCENT_SEG_HOVER,
                                   unselected_color=SURFACE, unselected_hover_color=BORDER, fg_color=SURFACE,
                                   text_color=TEXT, corner_radius=8, height=kw.pop("height", 30), **kw)
 
@@ -136,20 +158,76 @@ def stat_row(master, specs) -> dict[str, StatTile]:
 _styled = False
 
 
-def _style_tables() -> None:
+def _style_tables(force: bool = False) -> None:
     global _styled
-    if _styled:
+    if _styled and not force:
         return
     style = ttk.Style()
     style.theme_use("clam")
     style.layout("Card.Treeview", [("Card.Treeview.treearea", {"sticky": "nswe"})])
     style.configure("Card.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
                     rowheight=32, borderwidth=0, font=(_family, 11))
-    style.map("Card.Treeview", background=[("selected", ACCENT)], foreground=[("selected", "#fff")])
+    style.map("Card.Treeview", background=[("selected", ACCENT_SEG)], foreground=[("selected", "#fff")])
     style.configure("Card.Treeview.Heading", background=PANEL, foreground=MUTED, borderwidth=0,
                     relief="flat", font=(_family, 10, "bold"), padding=(6, 8))
     style.map("Card.Treeview.Heading", background=[("active", PANEL)])
     _styled = True
+
+
+def set_accent(name: str) -> None:
+    """Switch the accent colour for everything built from now on (see recolor for what's on screen)."""
+    global ACCENT_NAME, ACCENT, ACCENT_HOVER, ACCENT_TEXT, ACCENT_SOFT, ACCENT_TINT, ACCENT_SEG, \
+        ACCENT_SEG_HOVER, ACCENT_DEEP
+    p = ACCENTS.get(name) or ACCENTS["Purple"]
+    ACCENT_NAME = name if name in ACCENTS else "Purple"
+    ACCENT, ACCENT_HOVER, ACCENT_TEXT = p["accent"], p["hover"], p["text"]
+    ACCENT_SOFT, ACCENT_TINT, ACCENT_SEG, ACCENT_SEG_HOVER = p["soft"], p["tint"], p["seg"], p["seg_hover"]
+    ACCENT_DEEP = p["deep"]
+    if _styled:
+        _style_tables(force=True)
+
+
+# which palette entry each colour option of a widget comes from
+_OPTION_ROLES = {
+    "fg_color": ("accent", "soft", "deep"), "hover_color": ("hover", "accent", "deep"),
+    "progress_color": ("accent",), "button_color": ("accent",), "border_color": ("accent",),
+    "text_color": ("accent", "tint"), "selected_color": ("seg",), "selected_hover_color": ("seg_hover",),
+}
+
+
+def recolor(root, old_name: str) -> None:
+    """Repaint every widget on screen that uses the old accent colour (only those)."""
+    old, new = ACCENTS.get(old_name) or ACCENTS["Purple"], ACCENTS[ACCENT_NAME]
+    if old is new:
+        return
+
+    def swap(w):
+        if isinstance(w, ctk.CTkBaseClass):
+            changes = {}
+            for option, roles in _OPTION_ROLES.items():
+                try:
+                    value = w.cget(option)
+                except (ValueError, tk.TclError, AttributeError):
+                    continue
+                if not isinstance(value, str):
+                    continue
+                for role in roles:
+                    if value.lower() == old[role].lower():
+                        changes[option] = new[role]
+                        break
+            if isinstance(w, ctk.CTkButton) and changes.get("fg_color") == new["accent"]:
+                changes["text_color"] = new["text"]      # writing on a filled button
+            if changes:
+                try:
+                    w.configure(**changes)
+                except (ValueError, tk.TclError):
+                    pass  # nosec B110 - a widget that can't take a colour keeps its own
+        elif isinstance(w, tk.Label) and str(w.cget("bg")).lower() == old["accent"]:
+            w.configure(bg=new["accent"], fg=new["text"])
+        for child in w.winfo_children():
+            swap(child)
+
+    swap(root)
 
 
 class Table(ctk.CTkFrame):
@@ -214,7 +292,7 @@ class Table(ctk.CTkFrame):
 
 def menu(master) -> tk.Menu:
     """A dark right-click menu."""
-    return tk.Menu(master, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=ACCENT, activeforeground="#fff",
+    return tk.Menu(master, tearoff=0, bg=SURFACE, fg=TEXT, activebackground=ACCENT_SEG, activeforeground="#fff",
                    disabledforeground=MUTED, bd=0, relief="flat", font=(_family, 11))
 
 

@@ -59,7 +59,7 @@ class CardView(ctk.CTkFrame):
                                   width=image_size[0], height=image_size[1], fg_color=T.SURFACE, corner_radius=14)
         self.image.pack()
         self.flip_btn = ctk.CTkButton(self.image, text="⟲  Flip", width=70, height=26, corner_radius=13,
-                                      font=T.F(11, "bold"), fg_color="#1b1a22", hover_color=T.ACCENT,
+                                      font=T.F(11, "bold"), fg_color="#1b1a22", hover_color=T.ACCENT_DEEP,
                                       border_width=1, border_color=T.BORDER, text_color=T.TEXT,
                                       command=self.flip)
 
@@ -278,7 +278,7 @@ class CardView(ctk.CTkFrame):
         kws = card.get("keywords") or []
         if isinstance(kws, str):
             kws = [k for k in kws.split(", ") if k]
-        items = [(t, T.ACCENT_SOFT, "#c9bcff") for t in tags] + \
+        items = [(t, T.ACCENT_SOFT, T.ACCENT_TINT) for t in tags] + \
                 [(k, T.SURFACE, T.MUTED) for k in kws if k not in tags]
         row, used = None, 0
         for text, bg, fg in items[:12]:

@@ -29,6 +29,7 @@ from .tab_decks import DecksTab
 from .recognize import NotRecognised, Recognizer
 from .scan_list import ScanList
 from .tags import Tagger
+from .settings_window import SettingsWindow
 from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
 
@@ -66,6 +67,7 @@ class App:
         self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
+        T.set_accent(self.settings.get("accent", "Purple"))     # before anything is drawn
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
         self.current_entry: int | None = None     # scan list entry shown in the card view
         self._scan_fp = None                       # fingerprint of the last scanned picture
@@ -151,6 +153,8 @@ class App:
         self.updates = Updates(self)
         self.update_button = UpdateButton(header, self.updates, self.open_updates)
         self.update_button.btn.pack(side="left", padx=(0, 10))   # (left: never squeezed by the header)
+        self.settings_btn = T.button(header, "⚙", self.open_settings, height=32, width=36)
+        self.settings_btn.pack(side="left", padx=(0, 10))
         if self.settings.get("update_check", True):
             self.root.after(4000, lambda: self.updates.check(quiet=True))
         self._show_reader(reader_name)    # header order: [activity] [Set up local AI] [reader pill]
@@ -878,7 +882,7 @@ class App:
             self.index_label.configure(
                 text="Picture matching: download a picture index of every card so cards are recognised by their "
                      f"picture, even on a poor webcam. One-time download, about 600 MB / 20 minutes{started}.")
-            self.index_btn.configure(text="Resume" if n > 50 else "Download", fg_color=T.ACCENT, text_color="#fff")
+            self.index_btn.configure(text="Resume" if n > 50 else "Download", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
 
     def _maybe_update_index(self) -> None:
         """Once a month, quietly add pictures of newly released cards."""
@@ -1158,6 +1162,27 @@ class App:
         self._images[key] = ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
         label.configure(image=self._images[key], text="", fg_color="transparent")
         del old
+
+    def open_settings(self) -> None:
+        win = getattr(self, "_settings_window", None)
+        try:
+            if win and win.win.winfo_exists():
+                win.win.lift()
+                return
+        except tk.TclError:
+            pass  # nosec B110 - it was closed; open a new one
+        self._settings_window = SettingsWindow(self)
+
+    def set_accent(self, name: str) -> None:
+        """Change the button colour now, everywhere, and remember it."""
+        if name not in T.ACCENTS or name == T.ACCENT_NAME:
+            return
+        old = T.ACCENT_NAME
+        T.set_accent(name)
+        T.recolor(self.root, old)
+        self.update_button.refresh()
+        self.settings["accent"] = name
+        self._save_settings()
 
     def open_updates(self) -> None:
         win = getattr(self, "_update_window", None)

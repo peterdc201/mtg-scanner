@@ -168,7 +168,7 @@ class UpdateButton:
             text, primary, width = "↻", True, 36
         else:
             text, primary, width = "⟳", False, 36
-        style = dict(fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, text_color="#fff") if primary else \
+        style = dict(fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, text_color=T.ACCENT_TEXT) if primary else \
             dict(fg_color=T.SURFACE, hover_color=T.BORDER, text_color=T.TEXT)
         self.btn.configure(text=text, width=width, **style)
 

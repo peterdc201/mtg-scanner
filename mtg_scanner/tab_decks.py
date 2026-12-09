@@ -340,7 +340,7 @@ class DecksTab(ctk.CTkFrame):
                 try:
                     added, missing = import_decklist(self.decks, self.app.scryfall, deck_id, text)
                 except Exception as e:
-                    self.after(0, lambda: messagebox.showerror("Import", str(e)))
+                    self.after(0, lambda msg=str(e): messagebox.showerror("Import", msg))
                     return
 
                 def done():
@@ -488,7 +488,7 @@ class DecksTab(ctk.CTkFrame):
             try:
                 card = self.app.scryfall.named(r["name"])
             except Exception as e:
-                self.after(0, lambda: self.app.set_status(f"Couldn't add card: {e}", "error"))
+                self.after(0, lambda msg=str(e): self.app.set_status(f"Couldn't add card: {msg}", "error"))
                 return
             if card:
                 self.decks.add_card(deck_id, card, 1, board)

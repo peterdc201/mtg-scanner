@@ -363,7 +363,7 @@ class CollectionTab(ctk.CTkFrame):
             ghost.overrideredirect(True)
             ghost.attributes("-topmost", True)
             text = rows[0]["name"] if len(rows) == 1 else f"{len(rows)} cards"
-            tk.Label(ghost, text=f"  ⇢ {text}  ", bg=T.ACCENT, fg="#fff", font=(T.family(), 11, "bold"),
+            tk.Label(ghost, text=f"  ⇢ {text}  ", bg=T.ACCENT, fg=T.ACCENT_TEXT, font=(T.family(), 11, "bold"),
                      padx=6, pady=4).pack()
             self._binder_hint(True)
         d["ghost"].geometry(f"+{event.x_root + 14}+{event.y_root + 10}")
@@ -457,7 +457,7 @@ class CollectionTab(ctk.CTkFrame):
                     0, lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
                 self.after(0, lambda: (self.app.data_changed(), self.app.set_status(f"Updated {n} prices.", "ok")))
             except Exception as e:
-                self.after(0, lambda: messagebox.showerror("Prices", str(e)))
+                self.after(0, lambda msg=str(e): messagebox.showerror("Prices", msg))
         threading.Thread(target=work, daemon=True).start()
 
     def retag(self) -> None:

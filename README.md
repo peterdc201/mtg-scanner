@@ -98,6 +98,10 @@ Notes:
 - Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen2.5vl:3b`.
 - Your collection is kept in your user folder (`.mtg_scanner`), not next to the .exe, so rebuilding or moving the program never touches your cards.
 
+### Settings: button colour
+
+Click **⚙** at the top (next to the tabs) and pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
+
 ### Updating the app from GitHub
 
 The app can update itself from its GitHub repository, so you don't need to download a new zip and rebuild by hand.
@@ -241,6 +245,7 @@ mtg_scanner/
   collection.py  SQLite collection and binders, prices, CSV export
   updater.py     checks GitHub, downloads and rebuilds new versions
   update_window.py  the ⟳ button and the App updates window
+  settings_window.py  the ⚙ Settings window (button colour)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
   scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger

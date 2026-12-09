@@ -461,3 +461,110 @@ def _is_windows() -> bool:
     import sys
 
     return sys.platform.startswith("win")
+
+
+# --------------------------------------------------------------------- phone
+PHONE_INDEX = -1          # stands for "the phone camera" wherever a camera number is used
+
+
+def phone_url(text: str) -> str | None:
+    """A phone/network camera's video address, cleaned up, or None if it isn't one.
+
+    Phone apps show this address, e.g. IP Webcam (Android): http://192.168.1.20:8080/video,
+    DroidCam: http://192.168.1.20:4747/video. Typing just the IP and port is fine too.
+    """
+    from urllib.parse import urlparse
+
+    text = (text or "").strip()
+    if not text or len(text) > 300 or any(c.isspace() for c in text):
+        return None
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        u = urlparse(text)
+        port = u.port
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https", "rtsp") or not u.hostname or u.username or u.password:
+        return None
+    if port is not None and not 0 < port < 65536:
+        return None
+    if u.scheme in ("http", "https") and u.path in ("", "/"):
+        text = text.rstrip("/") + "/video"          # what IP Webcam and DroidCam serve
+    return text
+
+
+class PhoneCamera:
+    """A phone (or any network camera) streaming video over Wi-Fi.
+
+    A background thread keeps only the newest picture, so a slow or dropped connection never
+    freezes the app and there's no lag building up. read() gives each new picture once.
+    """
+
+    def __init__(self, url: str, connect_timeout: float = 8.0):
+        import threading
+        import time
+
+        self.index = PHONE_INDEX
+        self.url = url
+        self.resolution: tuple[int, int] | None = None
+        self._frame = None
+        self._fresh = False
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._opened = threading.Event()
+        self._failed = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        deadline = time.time() + connect_timeout
+        while not self._opened.is_set() and not self._failed and time.time() < deadline:
+            time.sleep(0.05)
+
+    def _open(self):
+        params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 6000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 4000]
+        try:
+            cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG, params)
+        except Exception:
+            cap = cv2.VideoCapture(self.url)
+        return cap
+
+    def _run(self) -> None:
+        import time
+
+        misses = 0
+        cap = self._open()
+        if not cap.isOpened():
+            self._failed = True
+            return
+        while not self._stop.is_set():
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                misses += 1
+                if misses >= 3:            # connection lost: try again, the phone may have slept
+                    cap.release()
+                    time.sleep(1.0)
+                    if self._stop.is_set():
+                        break
+                    cap = self._open()
+                    misses = 0
+                continue
+            misses = 0
+            with self._lock:
+                self._frame, self._fresh = frame, True
+                if self.resolution is None:
+                    self.resolution = (frame.shape[1], frame.shape[0])
+            self._opened.set()
+        cap.release()
+
+    def is_open(self) -> bool:
+        return self._opened.is_set() and not self._stop.is_set()
+
+    def read(self):
+        with self._lock:
+            if not self._fresh:
+                return None
+            self._fresh = False
+            return self._frame
+
+    def release(self) -> None:
+        self._stop.set()

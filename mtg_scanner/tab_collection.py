@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import sys
 import threading
+from datetime import date
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from . import csv_import
 from . import theme as T
 from .cardview import CardView
+from .price_chart import PriceChart
 from .collection import CONDITIONS, MAIN_BINDER, row_to_card
 from .tags import ALL_TAGS
 
@@ -102,11 +105,16 @@ class CollectionTab(ctk.CTkFrame):
         T.segmented(actions, CONDITIONS, self.cond, command=self.set_condition, height=36).pack(side="left", padx=6)
         T.button(actions, "Remove", self.remove, danger=True, width=80).pack(side="left")
         T.button(actions, "Export CSV", self.export_csv, width=100).pack(side="right")
+        T.button(actions, "Import CSV", self.import_csv, width=100).pack(side="right", padx=(0, 6))
         T.button(actions, "Update prices", self.update_prices, width=120).pack(side="right", padx=6)
         T.button(actions, "Re-check tags", self.retag, width=110).pack(side="right")
 
         sbody = ctk.CTkFrame(side, fg_color="transparent")
         sbody.pack(fill="both", expand=True, padx=18, pady=18)
+        self.chart_card: dict | None = None      # the card the chart shows; None = the binder's value
+        self.chart = PriceChart(sbody, self._chart_points, app.prices.money, height=110)
+        self.chart.pack(side="bottom", fill="x", pady=(12, 0))
+        self.chart.on_close = self.chart_collection
         self.preview = CardView(sbody, app.scryfall, prices=app.prices, image_size=(250, 348), tags_for=app.tags_for,
                                 remember_back=app.collection.set_back_image)
         self.preview.pack(fill="both", expand=True)
@@ -117,6 +125,7 @@ class CollectionTab(ctk.CTkFrame):
 
     def prices_changed(self) -> None:
         self.table.tree.heading("price", text=self.app.prices.code)
+        self.chart.refresh()
 
     def refresh(self) -> None:
         binders = self.col.binders()
@@ -146,6 +155,7 @@ class CollectionTab(ctk.CTkFrame):
         self.tiles["uniq"].set(f"{uniq:,}")
         self.tiles["value"].set(self.app.prices.money(value))
         self.tiles["decks"].set(f"{self.col.reserved_total():,}")
+        self.chart.refresh()
 
     def _selected_row(self):
         iid = self.table.selected()
@@ -168,6 +178,25 @@ class CollectionTab(ctk.CTkFrame):
             binder = next((b["name"] for b in self.col.binders() if b["id"] == row["binder_id"]), "")
             note = f"In binder: {binder}"
         self.preview.show(row_to_card(row), note)
+        if len(rows) == 1:
+            self.chart_card = {"id": row["scryfall_id"], "name": row["name"], "foil": bool(row["foil"])}
+        else:
+            self.chart_card = None
+        self.chart.refresh()
+
+    def _chart_points(self, since: str):
+        c = self.chart_card
+        if c:
+            self.chart.closable(True)
+            return ("Foil price" if c["foil"] else "Card price"), self.col.card_history(c["id"], c["foil"], since)
+        self.chart.closable(False)
+        name = self.binder.get()
+        return ("Value · all cards" if name == ALL else f"Value · {name}"), self.col.value_history(self.current_binder(), since)
+
+    def chart_collection(self) -> None:
+        """Show the binder's value again instead of one card's price."""
+        self.chart_card = None
+        self.chart.refresh()
 
     def _flash(self, text: str, error: bool = False) -> None:
         """Short confirmation under the table."""
@@ -222,6 +251,7 @@ class CollectionTab(ctk.CTkFrame):
             self.on_select()
         else:
             self.preview.clear()
+            self.chart_card = None
 
     def remove(self) -> None:
         rows = self._selected_rows()
@@ -233,6 +263,7 @@ class CollectionTab(ctk.CTkFrame):
             for r in rows:
                 self.col.delete(r["id"])
             self.preview.clear()
+            self.chart_card = None
             self.app.data_changed()
 
     def set_condition(self, cond: str) -> None:
@@ -450,14 +481,33 @@ class CollectionTab(ctk.CTkFrame):
             self.binder.set(ALL)
             self.app.data_changed()
 
-    def update_prices(self) -> None:
+    def update_prices(self, quiet: bool = False) -> None:
+        """Refresh every card's price from Scryfall. quiet: the daily background update (no pop-ups)."""
+        if getattr(self, "_updating_prices", False):
+            return
+        self._updating_prices = True
+
+        def finished(n):
+            self._updating_prices = False
+            self.app.settings["prices_updated"] = date.today().isoformat()
+            self.app._save_settings()
+            self.app.data_changed(retag=False)
+            self.app.set_status(f"Updated {n} prices.", "ok")
+
+        def failed(msg):
+            self._updating_prices = False
+            if quiet:
+                self.app.set_status("Couldn't update today's prices (no internet?). Trying again next start.", "error")
+            else:
+                messagebox.showerror("Prices", msg)
+
         def work():
             try:
                 n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: self.after(
                     0, lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
-                self.after(0, lambda: (self.app.data_changed(), self.app.set_status(f"Updated {n} prices.", "ok")))
+                self.after(0, lambda: finished(n))
             except Exception as e:
-                self.after(0, lambda msg=str(e): messagebox.showerror("Prices", msg))
+                self.after(0, lambda msg=str(e): failed(msg))
         threading.Thread(target=work, daemon=True).start()
 
     def retag(self) -> None:
@@ -474,3 +524,136 @@ class CollectionTab(ctk.CTkFrame):
             self.col.export_csv(Path(path), self.current_binder())
             messagebox.showinfo("Export", f"Saved {path}\n\nIt's in ManaBox's CSV format, which Moxfield, Archidekt, "
                                 "Deckbox and most other collection sites can import.")
+
+    # ---------------------------------------------------------------- import
+    def import_csv(self) -> None:
+        path = filedialog.askopenfilename(title="Import a collection CSV",
+                                          filetypes=[("CSV", "*.csv *.txt *.tsv"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            parsed = csv_import.read_csv(Path(path))
+        except csv_import.ImportError_ as e:
+            messagebox.showerror("Import CSV", str(e))
+            return
+        except OSError as e:
+            messagebox.showerror("Import CSV", f"Couldn't read the file:\n{e}")
+            return
+        if not parsed.rows:
+            messagebox.showinfo("Import CSV", "No cards found in that file.")
+            return
+        ImportWindow(self, parsed, Path(path).name)
+
+
+FILE_BINDERS = "Binders from the file"
+
+
+class ImportWindow(ctk.CTkToplevel):
+    """Shows what's in the file, lets you pick a binder, then looks the cards up and adds them."""
+
+    def __init__(self, tab: CollectionTab, parsed, filename: str):
+        super().__init__(tab)
+        self.tab, self.parsed = tab, parsed
+        self.title("Import CSV")
+        self.geometry("520x420")
+        self.configure(fg_color=T.BG)
+        self.transient(tab.winfo_toplevel())
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=22, pady=20)
+        T.title(body, "Import CSV", 16).pack(anchor="w")
+        lines = [f"{filename}  ·  looks like a {parsed.kind} export",
+                 f"{parsed.cards:,} cards on {len(parsed.rows):,} rows"]
+        if parsed.skipped_lists:
+            lines.append(f"{parsed.skipped_lists:,} wish-list rows left out")
+        if parsed.skipped:
+            lines.append(f"{parsed.skipped:,} rows without a card left out")
+        ctk.CTkLabel(body, text="\n".join(lines), font=T.F(13), text_color=T.TEXT, justify="left",
+                     anchor="w").pack(fill="x", pady=(8, 14))
+
+        T.section(body, "Put the cards in").pack(anchor="w")
+        names = [b["name"] for b in tab.col.binders()]
+        choices = ([FILE_BINDERS] if parsed.binders else []) + names
+        self.target = tk.StringVar(value=choices[0])
+        T.option_menu(body, choices, self.target, width=260).pack(anchor="w", pady=(4, 0))
+        if parsed.binders:
+            shown = ", ".join(parsed.binders[:6]) + ("…" if len(parsed.binders) > 6 else "")
+            ctk.CTkLabel(body, text=f"The file's binders: {shown}", font=T.F(12), text_color=T.MUTED,
+                         justify="left", anchor="w", wraplength=470).pack(fill="x", pady=(4, 0))
+
+        self.status = ctk.CTkLabel(body, text="Cards are matched on Scryfall, so this needs the internet.",
+                                   font=T.F(12), text_color=T.MUTED, anchor="w", justify="left", wraplength=470)
+        self.status.pack(fill="x", pady=(16, 6))
+        self.bar = ctk.CTkProgressBar(body, progress_color=T.ACCENT, fg_color=T.SURFACE, height=8)
+        self.bar.set(0)
+        self.bar.pack(fill="x")
+
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(side="bottom", fill="x")
+        self.go = T.button(row, "Import", self.start, primary=True, width=110)
+        self.go.pack(side="right")
+        self.close_btn = T.button(row, "Cancel", self.destroy, width=90)
+        self.close_btn.pack(side="left")
+        self._cancel = False
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _close(self) -> None:
+        self._cancel = True
+        self.destroy()
+
+    def _ui(self, fn) -> None:
+        """Run fn on the UI thread, if the window is still open."""
+        def safe():
+            if self.winfo_exists():
+                fn()
+        try:
+            self.after(0, safe)
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def start(self) -> None:
+        choice = self.target.get()
+        binder_id = None if choice == FILE_BINDERS else {b["name"]: b["id"] for b in self.tab.col.binders()}.get(
+            choice, MAIN_BINDER)
+        self.go.configure(state="disabled")
+        self.status.configure(text="Looking up cards on Scryfall…", text_color=T.TEXT)
+        app = self.tab.app
+
+        def progress(i, total):
+            self._ui(lambda: (self.bar.set(i / max(total, 1)),
+                              self.status.configure(text=f"Looking up cards on Scryfall… {i:,}/{total:,}")))
+
+        def work():
+            try:
+                found, missing = csv_import.resolve(self.parsed, app.scryfall, progress)
+                if self._cancel:
+                    return
+                added = csv_import.import_into(app.collection, found, binder_id) if found else 0
+            except Exception as e:
+                self._ui(lambda msg=str(e): self._failed(msg))
+                return
+            self.tab.after(0, lambda: (app.data_changed(), app.set_status(f"Imported {added:,} cards.", "ok")))
+            self._ui(lambda: self._done(added, missing))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _failed(self, msg: str) -> None:
+        self.go.configure(state="normal")
+        self.status.configure(text=f"Import failed: {msg}", text_color=T.ERROR)
+
+    def _done(self, added: int, missing) -> None:
+        self.bar.set(1)
+        self.go.pack_forget()
+        self.close_btn.configure(text="Close")
+        text = f"Added {added:,} cards."
+        if missing:
+            n = sum(r.qty for r in missing)
+            text += f"  {n:,} couldn't be found on Scryfall:"
+        self.status.configure(text=text, text_color=T.OK if not missing else T.TEXT)
+        if missing:
+            box = ctk.CTkTextbox(self.status.master, height=110, fg_color=T.SURFACE, text_color=T.TEXT,
+                                 font=T.F(12), corner_radius=10, border_width=1, border_color=T.BORDER)
+            box.pack(fill="both", expand=True, pady=(8, 8))
+            box.insert("1.0", "\n".join(
+                f"line {r.line}: {r.qty} × {r.name or r.scryfall_id}" + (f" ({r.set_code or r.set_name})"
+                                                                        if r.set_code or r.set_name else "")
+                for r in missing[:500]))
+            box.configure(state="disabled")

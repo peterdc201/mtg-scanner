@@ -10,7 +10,7 @@ from PIL import Image, ImageEnhance
 
 from . import theme as T
 from .prices import MARKETS, Prices
-from .scryfall import card_faces_with_images, card_text, image_url
+from .scryfall import LANGUAGE_NAMES, card_faces_with_images, card_text, image_url
 
 FLIP_FRAMES = 9       # frames for each half of the turn (about a third of a second in all)
 FLIP_FRAME_MS = 16
@@ -115,6 +115,8 @@ class CardView(ctk.CTkFrame):
                 and " // " in (card.get("type_line") or "")):
             self._look_up_back(card, self._token)   # stored before we kept back pictures
         set_text = f"{card.get('set_name') or ''} · {(card.get('set') or '').upper()} #{card.get('collector_number') or ''}"
+        if card.get("lang", "en") != "en":
+            set_text += f" · {LANGUAGE_NAMES.get(card['lang'], card['lang'])}"
         self.set.configure(text=set_text if card.get("set") else "")
         rarity = card.get("rarity") or ""
         self.rarity.configure(text=f"  {rarity.upper()}  " if rarity else "",

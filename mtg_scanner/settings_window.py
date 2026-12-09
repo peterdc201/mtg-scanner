@@ -1,6 +1,8 @@
 """The Settings window: the colour of the app's buttons (more settings can join it later)."""
 from __future__ import annotations
 
+import tkinter as tk
+
 import customtkinter as ctk
 
 from . import theme as T
@@ -30,6 +32,18 @@ class SettingsWindow:
             b.pack(side="left", padx=(0, 8))
             self.swatches[name] = b
         self._paint_swatches()
+
+        T.section(body, "Scanning").pack(anchor="w", pady=(20, 6))
+        self.sound_var = tk.BooleanVar(value=app.sounds.enabled)
+        T.switch(body, "Play a sound when a card is scanned", self.sound_var,
+                 lambda: app.set_sounds(self.sound_var.get())).pack(anchor="w")
+        ctk.CTkLabel(body, text="Rising notes: added · one note: found · falling notes: check it · buzz: not "
+                                "recognised", font=T.F(11), text_color=T.MUTED, anchor="w").pack(fill="x", pady=(4, 0))
+
+        T.section(body, "Prices").pack(anchor="w", pady=(20, 6))
+        self.daily_var = tk.BooleanVar(value=app.settings.get("daily_prices", True))
+        T.switch(body, "Update prices once a day (for the price history graph)", self.daily_var,
+                 lambda: app.set_daily_prices(self.daily_var.get())).pack(anchor="w")
 
         bottom = ctk.CTkFrame(body, fg_color="transparent")
         bottom.pack(fill="x", pady=(20, 0))

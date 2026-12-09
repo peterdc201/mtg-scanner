@@ -6,6 +6,7 @@ import json
 import queue
 import time
 import threading
+from datetime import date
 import tkinter as tk
 import webbrowser
 from pathlib import Path
@@ -17,19 +18,21 @@ from PIL import Image
 
 from . import setup_ai
 from . import theme as T
-from .camera import Camera, CameraTuner, camera_names, find_card, list_cameras, sharpness, warp_card
+from .camera import (PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, find_card, list_cameras,
+                     phone_url, sharpness, warp_card)
 from .cardview import CardView
 from .collection import CONDITIONS, MAIN_BINDER, Collection
 from .decks import Decks
 from .prices import CURRENCIES, MARKETS, TIX, Prices
 from .identify import CardReading, OllamaReader, make_reader
-from .scryfall import WEB_HOSTS, Scryfall, ScryfallError, is_allowed_url
+from .scryfall import LANGUAGE_NAMES, WEB_HOSTS, Scryfall, ScryfallError, is_allowed_url, with_english_prices
 from .tab_collection import CollectionTab
 from .tab_decks import DecksTab
 from .recognize import NotRecognised, Recognizer
 from .scan_list import ScanList
 from .tags import Tagger
 from .settings_window import SettingsWindow
+from .sounds import Sounds
 from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
 
@@ -68,6 +71,7 @@ class App:
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
         T.set_accent(self.settings.get("accent", "Purple"))     # before anything is drawn
+        self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
         self.current_entry: int | None = None     # scan list entry shown in the card view
         self._scan_fp = None                       # fingerprint of the last scanned picture
@@ -93,7 +97,13 @@ class App:
                 # shown once the main window is on screen, not over an empty one
                 self.root.after(800, lambda: self._offer_ai_setup(err))
         start_cam = self._starting_camera(camera_index)
-        self.camera = Camera(start_cam, self._tuning_for(camera_names().get(start_cam)))
+        saved_phone = phone_url(self.settings.get("camera_url", "")) if camera_index is None and \
+            self.settings.get("camera_source") == "phone" else None
+        if saved_phone:            # the phone connects in the background once the window is up
+            self.camera = _NoCamera(PHONE_INDEX)
+            self.root.after(400, lambda: self.select_phone(saved_phone))
+        else:
+            self.camera = Camera(start_cam, self._tuning_for(camera_names().get(start_cam)))
         self._camera_choices: dict[str, int] = {}
         self.busy = False
         self.stable = 0
@@ -157,6 +167,7 @@ class App:
         self.settings_btn.pack(side="left", padx=(0, 10))
         if self.settings.get("update_check", True):
             self.root.after(4000, lambda: self.updates.check(quiet=True))
+        self.root.after(8000, self.daily_prices)
         self._show_reader(reader_name)    # header order: [activity] [Set up local AI] [reader pill]
 
     # ------------------------------------------------------------- prices
@@ -391,7 +402,8 @@ class App:
         pick = ctk.CTkFrame(cam, fg_color="transparent")
         pick.pack(fill="x", padx=12, pady=(0, 12))
         T.section(pick, "Camera").pack(side="left", padx=(2, 10))
-        self.camera_var = tk.StringVar(value=f"Camera {self.camera.index + 1}")
+        self.camera_var = tk.StringVar(value=PHONE_LABEL if self.camera.index == PHONE_INDEX
+                                       else f"Camera {self.camera.index + 1}")
         self.camera_menu = T.option_menu(pick, [self.camera_var.get()], self.camera_var,
                                          command=self._camera_picked, width=260)
         self.camera_menu.pack(side="left", fill="x", expand=True)
@@ -722,8 +734,10 @@ class App:
         msg = f"{card['name']}{' (foil)' if foil else ''} → scan list ({self.scan_list.copies} cards)."
         if e.unsure:
             self.set_status("⚠ " + msg + " Not sure about this one: check it in the list.", "busy")
+            self.sounds.play("check")
         else:
             self.set_status(msg + " Next card!", "ok")
+            self.sounds.play("added")
 
     def pages_new_binder(self) -> None:
         res = T.form_dialog(self.root, "New binder", [
@@ -795,15 +809,19 @@ class App:
     def _show_cameras(self, cams: list[tuple[int, str]]) -> None:
         self.camera_refresh.configure(state="normal")
         self._camera_choices = {label: i for i, label in cams}
-        labels = list(self._camera_choices) or ["No cameras found"]
+        labels = list(self._camera_choices) + [PHONE_LABEL]
         self.camera_menu.configure(values=labels)
-        mine = next((label for label, i in self._camera_choices.items() if i == self.camera.index), None)
+        mine = PHONE_LABEL if self.camera.index == PHONE_INDEX else \
+            next((label for label, i in self._camera_choices.items() if i == self.camera.index), None)
         if mine:
             self.camera_var.set(mine)
         elif not self.camera.is_open():
             self.camera_var.set("Pick a camera…" if cams else "No cameras found")
 
     def _camera_picked(self, label: str) -> None:
+        if label == PHONE_LABEL:
+            self.ask_phone()
+            return
         index = self._camera_choices.get(label)
         if index is None or (index == self.camera.index and self.camera.is_open()):
             return
@@ -825,15 +843,93 @@ class App:
         self.stable = 0
         threading.Thread(target=work, daemon=True).start()
 
-    def _camera_ready(self, cam: Camera, label: str | None) -> None:
+    def _camera_ready(self, cam, label: str | None) -> None:
         self.camera = cam
         self.camera_menu.configure(state="normal")
+        if isinstance(cam, PhoneCamera):
+            self.camera_var.set(PHONE_LABEL)
+            if cam.is_open():
+                self.settings.update(camera_source="phone", camera_url=cam.url, camera_name="Phone camera")
+                self._save_settings()
+                self.set_status("Phone connected. Point it down at the card from about 25 cm.", "ok")
+            else:
+                self.set_status("Couldn't reach the phone. Is the camera app running, and are the phone "
+                                "and this PC on the same Wi-Fi? Check the address in Camera → Phone camera.",
+                                "error")
+            return
         if cam.is_open():
-            self.settings.update(camera=cam.index, camera_name=camera_names().get(cam.index) or label)
+            self.settings.update(camera=cam.index, camera_name=camera_names().get(cam.index) or label,
+                                 camera_source="webcam")
             self._save_settings()
             self.set_status("Hold a card under the camera on a dark, plain background.", "info")
         else:
             self.set_status("That camera didn't start. It may be in use by another program.", "error")
+
+    # -------------------------------------------------------- phone camera
+    def ask_phone(self) -> None:
+        """Ask for the phone camera app's video address, then connect."""
+        win = ctk.CTkToplevel(self.root)
+        win.title("Use your phone as the camera")
+        win.configure(fg_color=T.BG)
+        win.resizable(False, False)
+        win.transient(self.root)
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        T.title(body, "Use your phone as the camera", 17).pack(anchor="w")
+        ctk.CTkLabel(body, justify="left", anchor="w", wraplength=470, font=T.F(12), text_color=T.MUTED, text=(
+            "Phones take much sharper pictures than most webcams.\n\n"
+            "1. Install a free camera-streaming app on the phone:\n"
+            "    Android: IP Webcam    iPhone: an \"IP camera\" app that shows a video address\n"
+            "    (DroidCam works on both: its PC program makes the phone a normal webcam instead)\n"
+            "2. Put the phone and this PC on the same Wi-Fi, and start the app's camera.\n"
+            "3. Type the address the app shows, e.g. 192.168.1.20:8080, below.\n\n"
+            "Mount the phone pointing straight down at the card, about 25 cm above it."
+        )).pack(fill="x", pady=(6, 12))
+        T.section(body, "The app's video address").pack(anchor="w", pady=(0, 4))
+        entry = T.entry(body, "e.g. 192.168.1.20:8080", width=470)
+        entry.pack(fill="x")
+        if self.settings.get("camera_url"):
+            entry.insert(0, self.settings["camera_url"])
+        err = ctk.CTkLabel(body, text="", font=T.F(12), text_color=T.ERROR, anchor="w")
+        err.pack(fill="x", pady=(4, 0))
+
+        def go(_=None):
+            url = phone_url(entry.get())
+            if not url:
+                err.configure(text="That isn't a video address. It looks like 192.168.1.20:8080 or "
+                                   "http://192.168.1.20:8080/video")
+                return
+            win.destroy()
+            self.select_phone(url)
+
+        def cancel(_=None):
+            win.destroy()
+            self._show_cameras([(i, label) for label, i in self._camera_choices.items()])
+
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(fill="x", pady=(14, 0))
+        T.button(row, "Connect", go, primary=True, width=120).pack(side="right")
+        T.button(row, "Cancel", cancel, width=100).pack(side="right", padx=8)
+        win.bind("<Return>", go)
+        win.bind("<Escape>", cancel)
+        win.protocol("WM_DELETE_WINDOW", cancel)
+        win.after(100, lambda: (win.grab_set(), entry.focus_set()))
+
+    def select_phone(self, url: str) -> None:
+        self.camera_menu.configure(state="disabled")
+        self.camera_var.set(PHONE_LABEL)
+        self.set_status("Connecting to the phone…", "busy")
+        old = self.camera
+
+        def work():
+            old.release()
+            cam = PhoneCamera(url)
+            self.root.after(0, lambda: self._camera_ready(cam, PHONE_LABEL))
+
+        self.camera = _NoCamera(PHONE_INDEX)
+        self.last_frame = self.last_corners = None
+        self.stable = 0
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------- camera tuning
     def _camera_key(self) -> str:
@@ -848,6 +944,10 @@ class App:
 
     def start_tuning(self, auto: bool = False) -> None:
         if self.tuner is not None or not self.camera.is_open():
+            return
+        if not hasattr(self.camera, "cap"):
+            if not auto:
+                self.set_status("A phone camera is tuned in its own app (focus, exposure), not here.", "info")
             return
         self.tuner = CameraTuner(self.camera)
         self.tune_btn.configure(state="disabled")
@@ -1050,6 +1150,7 @@ class App:
                 if kind == "error":
                     self._swap_scan = False
                     self.set_status(payload, "error")
+                    self.sounds.play("error")
                     self.waiting_for_removal = True
                 else:
                     card, reading = payload
@@ -1062,6 +1163,8 @@ class App:
                         self.foil.set(True)
                     if self.auto_add.get() and reading.confidence == "high":
                         self.add_current()
+                    else:
+                        self.sounds.play("found" if reading.confidence == "high" else "check")
         except queue.Empty:
             pass
 
@@ -1095,6 +1198,7 @@ class App:
                             binder_id=self._binder_id())
         self.set_status(f"Added {self.current_card['name']}{' (foil)' if self.foil.get() else ''} "
                         f"to {self.target_binder.get()}. Next card!", "ok")
+        self.sounds.play("added")
         self.foil.set(False)
         self.current_card = None
         self.data_changed()
@@ -1112,12 +1216,32 @@ class App:
         win.geometry("480x560")
         win.configure(fg_color=T.BG)
         win.transient(self.root)
-        ctk.CTkLabel(win, text=f"{len(prints)} printings", font=T.F(16, "bold"),
-                     text_color=T.TEXT).pack(anchor="w", padx=18, pady=(16, 8))
+        head = ctk.CTkFrame(win, fg_color="transparent")
+        head.pack(fill="x", padx=18, pady=(16, 8))
+        ctk.CTkLabel(head, text=f"{len(prints)} printings", font=T.F(16, "bold"),
+                     text_color=T.TEXT).pack(side="left")
+        names = list(LANGUAGE_NAMES.values())
+        now = LANGUAGE_NAMES.get(self.current_card.get("lang", "en"), "English")
+        lang_var = tk.StringVar(value=now)
+        T.option_menu(head, names, lang_var, width=170).pack(side="right")
+        ctk.CTkLabel(head, text="LANGUAGE", font=T.F(11, "bold"), text_color=T.MUTED).pack(side="right", padx=8)
         lst = ctk.CTkScrollableFrame(win, fg_color=T.PANEL, corner_radius=14)
         lst.pack(fill="both", expand=True, padx=18, pady=(0, 18))
 
         def pick(p):
+            lang = next((k for k, v in LANGUAGE_NAMES.items() if v == lang_var.get()), "en")
+            if lang != p.get("lang", "en"):
+                try:
+                    alt = self.scryfall.by_set_number(p.get("set", ""), p.get("collector_number", ""), lang)
+                except Exception:
+                    alt = None
+                if alt and alt.get("lang") == lang:
+                    p = with_english_prices(alt, p)
+                else:
+                    messagebox.showinfo("Language", f"Scryfall doesn't list {p.get('set', '').upper()} "
+                                        f"#{p.get('collector_number', '')} in {lang_var.get()}. "
+                                        "Pick another printing, or English.", parent=win)
+                    return
             win.destroy()
             if self.current_entry is not None and self.scan_list.get(self.current_entry):
                 e = self.scan_list.update(self.current_entry, card=p)
@@ -1173,6 +1297,29 @@ class App:
             pass  # nosec B110 - it was closed; open a new one
         self._settings_window = SettingsWindow(self)
 
+    def set_daily_prices(self, on: bool) -> None:
+        self.settings["daily_prices"] = bool(on)
+        self._save_settings()
+        if on:
+            self.daily_prices()
+
+    def daily_prices(self) -> None:
+        """Once a day, refresh every card's price in the background, so the price history grows."""
+        if not self.settings.get("daily_prices", True):
+            return
+        today = date.today().isoformat()
+        if self.settings.get("prices_updated") == today or not self.collection.totals()[1]:
+            return
+        self.collection.forget_old_history()
+        self.pages["Collection"].update_prices(quiet=True)
+
+    def set_sounds(self, on: bool) -> None:
+        self.sounds.enabled = bool(on)
+        self.settings["sounds"] = bool(on)
+        self._save_settings()
+        if on:
+            self.sounds.play("added")
+
     def set_accent(self, name: str) -> None:
         """Change the button colour now, everywhere, and remember it."""
         if name not in T.ACCENTS or name == T.ACCENT_NAME:
@@ -1181,6 +1328,7 @@ class App:
         T.set_accent(name)
         T.recolor(self.root, old)
         self.update_button.refresh()
+        self.pages["Collection"].chart.refresh()
         self.settings["accent"] = name
         self._save_settings()
 
@@ -1212,6 +1360,7 @@ class App:
 
 
 BG_COLOR = T.BG
+PHONE_LABEL = "📱  Phone camera…"
 
 
 class _NoCamera:

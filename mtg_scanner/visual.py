@@ -339,6 +339,10 @@ class IndexBuilder:
 # ---------------------------------------------------------------------------
 # Point matching
 # ---------------------------------------------------------------------------
+# The rules text box of a modern card, as a share of the card's height.
+TEXT_TOP, TEXT_BOTTOM = 0.63, 0.90
+
+
 class PointMatcher:
     """Counts how many distinctive points of two card pictures line up."""
 
@@ -365,17 +369,79 @@ class PointMatcher:
 
     def inliers(self, a, b) -> int:
         """Matching points between two feature sets that agree on one geometric transform."""
+        return self._matched(a, b)[0]
+
+    def text_match(self, a, b) -> tuple[int, int]:
+        """(matching points, how many of them are in b's rules text box).
+
+        A card printed in another language matches its English picture on the art and frame, but
+        hardly at all in the text box.
+        """
+        n, dst = self._matched(a, b)
+        if not n:
+            return 0, 0
+        y = dst[:, 1] / MATCH_H
+        return n, int(((y > TEXT_TOP) & (y < TEXT_BOTTOM)).sum())
+
+    def _matched(self, a, b):
         (pa, da), (pb, db) = a, b
         if da is None or db is None or len(da) < 8 or len(db) < 8:
-            return 0
+            return 0, None
         pairs = self.bf.knnMatch(da, db, k=2)
         good = [m for m, *rest in pairs if rest and m.distance < 0.8 * rest[0].distance]
         if len(good) < 8:
-            return 0
+            return 0, None
         src = pa[[m.queryIdx for m in good]]
         dst = pb[[m.trainIdx for m in good]]
         _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
-        return int(mask.sum()) if mask is not None else 0
+        if mask is None:
+            return 0, None
+        keep = mask.ravel().astype(bool)
+        return int(keep.sum()), dst[keep]
+
+    def foil_score(self, photo: np.ndarray, reference: np.ndarray) -> float | None:
+        """How much rainbow sheen the photo has that the card's picture doesn't (0 = none).
+
+        The photo is lined up with the picture, the lamp's colour and brightness are evened out,
+        and what's left is the colour difference. A lamp tints everything one way; a foil's sheen
+        shifts colours in many directions over a large area. None = couldn't line them up.
+        """
+        p = cv2.resize(photo, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
+        r = cv2.resize(reference, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
+        fr = self.features(r)
+        best = None
+        for cand in (p, cv2.rotate(p, cv2.ROTATE_180)):
+            n, H = self._homography(self.features(cand), fr)
+            if H is not None and (best is None or n > best[0]):
+                best = (n, H, cand)
+        if best is None or best[0] < 20:
+            return None
+        w = cv2.warpPerspective(best[2], best[1], (MATCH_W, MATCH_H))
+        m = int(MATCH_W * 0.06)                       # leave out the border
+        lw = cv2.cvtColor(w[m:-m, m:-m], cv2.COLOR_BGR2LAB).astype(np.float32)
+        lr = cv2.cvtColor(r[m:-m, m:-m], cv2.COLOR_BGR2LAB).astype(np.float32)
+        for c in range(3):
+            lw[..., c] = (lw[..., c] - lw[..., c].mean()) / (lw[..., c].std() + 1e-3) * lr[..., c].std() \
+                + lr[..., c].mean()
+        da = cv2.GaussianBlur(lw[..., 1] - lr[..., 1], (0, 0), 5)
+        db = cv2.GaussianBlur(lw[..., 2] - lr[..., 2], (0, 0), 5)
+        strong = np.hypot(da, db) > 9
+        if strong.sum() < 50:
+            return 0.0
+        ang = np.arctan2(db[strong], da[strong])
+        one_way = float(np.hypot(np.cos(ang).mean(), np.sin(ang).mean()))   # 1 = all the same hue shift
+        return float(strong.mean()) * (1.0 - one_way)
+
+    def _homography(self, a, b):
+        (pa, da), (pb, db) = a, b
+        if da is None or db is None or len(da) < 8 or len(db) < 8:
+            return 0, None
+        pairs = self.bf.knnMatch(da, db, k=2)
+        good = [m for m, *rest in pairs if rest and m.distance < 0.8 * rest[0].distance]
+        if len(good) < 8:
+            return 0, None
+        H, mask = cv2.findHomography(pa[[m.queryIdx for m in good]], pb[[m.trainIdx for m in good]], cv2.RANSAC, 6.0)
+        return (int(mask.sum()), H) if mask is not None else (0, None)
 
     def score(self, photo: np.ndarray, reference: np.ndarray, ref_key: str | None = None) -> int:
         """Inliers between a photo and a reference picture, trying the photo both ways up."""

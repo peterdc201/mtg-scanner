@@ -111,9 +111,13 @@ Notes:
 - Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen2.5vl:3b`.
 - Your collection is kept in your user folder (`.mtg_scanner`), not next to the .exe, so rebuilding or moving the program never touches your cards.
 
-### Settings: button colour
+### Settings
 
-Click **⚙** at the top (next to the tabs) and pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
+Click **⚙** at the top (next to the tabs):
+
+- **Button colour:** pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
+- **Scan sounds:** a short sound for each scan. Rising notes: added. One note: found. Falling notes: please check it. Low buzz: not recognised. On by default.
+- **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
 
 ### Updating the app from GitHub
 
@@ -145,11 +149,25 @@ The app has three tabs: **Scan**, **Collection** and **Decks**.
 | Scan | Hold a card steady. It scans by itself; press **Space** to scan right away. |
 | Choose the binder | Pick it under **Adding to** on the right, or make a new one with **+ Binder**. |
 | Add | **Enter** or *Add to collection*. The *Condition* and *Foil* settings apply. |
-| Wrong printing | *Other printing* lists every printing on Scryfall. |
+| Wrong printing | *Other printing* lists every printing on Scryfall. Its **Language** menu picks a German, Japanese, etc. printing. |
+| Phone as camera | Pick **📱 Phone camera…** in the Camera menu and type the address your phone's camera app shows (see below). |
 | Add without camera | *Add by name…* |
 | Mistake | *Undo last* (under *Recently added*) removes the most recently added card. |
 
 The camera only scans while the Scan tab is open, so cards on the table won't get scanned while you're building decks.
+
+#### Using your phone as the camera
+A phone camera is usually much sharper than a webcam. It's free:
+
+1. Install a free camera-streaming app on the phone: **IP Webcam** (Android) or **DroidCam** (Android and iPhone).
+2. Put the phone on the same Wi-Fi as the computer and start the app's server. It shows an address such as `192.168.1.23:8080`.
+3. In the scanner, pick **📱 Phone camera…** in the Camera menu and type that address. `http://` and `/video` are added for you (DroidCam's port is 4747).
+
+The app remembers the phone and connects to it again next time. If the Wi-Fi drops, it reconnects on its own.
+
+#### Languages and foils
+- **Language:** cards printed in another language are recognised as that printing (e.g. the German *Blitzschlag*), and the preview says *· German*. The AI reads the language from the card. When a card is matched by picture only, the app checks whether the rules text matches the English card; if it doesn't, it asks the AI which language it is. Without the AI it adds a note instead, and you can pick the language under *Other printing*. Scryfall often has no prices for other languages, so the English printing's price is used.
+- **Foil:** printings that were only ever made in foil (or never) are set right automatically, using Scryfall. For the rest, the AI looks for a foil, and the picture is checked for a rainbow sheen that the normal card doesn't have. If the picture alone says "foil", the *Foil* switch turns on but the card is marked *please check*, so it's never added as a foil without you seeing it. This sheen check is new; tell us if it gets cards wrong under your lamp.
 
 #### Keep scanning mode (for piles of cards)
 Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep feeding cards under the camera, and each one goes into the **scan list** instead of straight into your collection:
@@ -179,6 +197,8 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
 - **Selecting several cards:** Ctrl-click (⌘-click on a Mac) to pick cards one by one, Shift-click to pick a range. Condition and *Remove* also work on the whole selection.
 - **Editing:** select a card to see it, set its condition, or *Remove* it.
 - **How many you own:** **−** / **+** change every selected card by one copy. **Quantity…** (also in the right-click menu) lets you *add* or *remove* any number of copies, or *set* the exact number you own. It works on one card or a whole selection. If a card would drop to 0, it asks before removing it.
+- **Import CSV:** brings in a collection from another app. It reads exports from ManaBox, Moxfield, Deckbox, Dragon Shield, TCGplayer, Archidekt and Delver Lens, this app's own export, and most hand-made spreadsheets with a *Name* column (commas, semicolons or tabs). It shows what it found first: how many cards, the binders in the file and any wish-list rows it left out. Then choose *Binders from the file* (they're created if needed) or one of your binders. Cards are matched on Scryfall by Scryfall ID, then set + number, then name, so the exact printing, language, foil and condition come across. Anything Scryfall couldn't find is listed at the end.
+- **Price history graph:** the bottom-right corner shows how the value of the binder you're looking at has moved, with the change over the period (▲ up / ▼ down). It counts the cards you have now, so adding cards doesn't move the line; only price changes do. Select a card and the graph shows that card's price instead (its foil price for a foil); **✕** goes back to the binder. Pick **1M**, **3M**, **1Y** or **All**, and move the mouse over the line to read any day's value. Prices are saved once a day, so the line grows from the day you install this version. History is kept for three years.
 - **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder (or every binder, on *All binders*) in ManaBox's CSV layout. Moxfield, Archidekt, Deckbox, Dragon Shield, TCGplayer and most other collection sites can import that. Each card carries its Scryfall ID, so the exact printing comes across. The *Purchase price* column holds today's price from the market you chose (left empty for Cardhoarder tix).
 
 ### Decks
@@ -241,7 +261,7 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 ### Tips for good scans
 - Use a plain background. A mid-grey or coloured playmat is best: on a black playmat, black-bordered cards blend in.
 - In dim light, or when a card's black border blends into the table, the scanner still finds the whole card. It spots the coloured frame inside the border and adds the border's usual width.
-- Use even light and avoid glare, especially on foils and sleeves.
+- Use even light and avoid glare, especially on foils and sleeves. (Strong coloured glare can make a normal card look foil: the app then asks you to check.)
 - Fill about a third of the frame with the card. Mount the webcam above the table, pointing down.
 - The outline is green when a card is found and orange while it is being read.
 - Keep the whole card in view, not touching the edge of the picture.
@@ -250,16 +270,19 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 
 ```
 mtg_scanner/
-  camera.py      webcam capture, card detection, perspective warp
+  camera.py      webcam and phone capture, card detection, perspective warp
   setup_ai.py, ai_setup_window.py   one-click Ollama install + model download
   visual.py      picture cleanup, card fingerprints, picture index, point matching
   recognize.py   combines picture matching and the AI reading into one answer
   identify.py    readers: local AI via Ollama, Tesseract OCR, optional Claude
   scryfall.py    Scryfall API client (rate-limited, caches images)
-  collection.py  SQLite collection and binders, prices, CSV export
+  collection.py  SQLite collection and binders, prices, price history, CSV export
+  csv_import.py  reads other apps' collection CSVs and matches the cards on Scryfall
+  price_chart.py the price history graph in the Collection tab
+  sounds.py      scan sounds (made on the fly, no sound files shipped)
   updater.py     checks GitHub, downloads and rebuilds new versions
   update_window.py  the ⟳ button and the App updates window
-  settings_window.py  the ⚙ Settings window (button colour)
+  settings_window.py  the ⚙ Settings window (colour, sounds, daily prices)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
   scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger

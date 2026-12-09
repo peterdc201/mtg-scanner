@@ -5,7 +5,7 @@ import csv
 import functools
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .prices import Prices
@@ -92,6 +92,17 @@ CREATE TABLE IF NOT EXISTS card_tags (
     tag TEXT NOT NULL,
     PRIMARY KEY (name, tag)
 );
+-- One row per card per day that we saw its prices (market currencies, like the cards table).
+CREATE TABLE IF NOT EXISTS price_history (
+    scryfall_id TEXT NOT NULL,
+    day TEXT NOT NULL,                     -- YYYY-MM-DD
+    price_usd REAL,
+    price_usd_foil REAL,
+    price_eur REAL,
+    price_eur_foil REAL,
+    price_tix REAL,
+    PRIMARY KEY (scryfall_id, day)
+);
 CREATE TABLE IF NOT EXISTS tagged_names (
     name TEXT PRIMARY KEY COLLATE NOCASE,
     tagged_at TEXT
@@ -163,7 +174,7 @@ def row_to_card(row) -> dict:
         "type_line": r.get("type_line"), "oracle_text": r.get("oracle_text"),
         "keywords": [k for k in (r.get("keywords") or "").split(", ") if k],
         "set": (r.get("set_code") or "").lower(), "set_name": r.get("set_name") or "",
-        "collector_number": r.get("collector_number"), "rarity": r.get("rarity") or "",
+        "collector_number": r.get("collector_number"), "rarity": r.get("rarity") or "", "lang": r.get("lang") or "en",
         "prices": {"usd": money("price_usd"), "usd_foil": money("price_usd_foil"),
                    "eur": money("price_eur"), "eur_foil": money("price_eur_foil"), "tix": money("price_tix")},
         "image_uris": {"normal": r.get("image_url")} if r.get("image_url") else {},
@@ -208,6 +219,7 @@ class Collection:
             for col, kind in added.items():
                 if col not in have and not (table == "deck_cards" and col == "price_eur_foil"):
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+        self._seed_history()
         if not self.db.execute("SELECT 1 FROM binders WHERE id=?", (MAIN_BINDER,)).fetchone():
             self.db.execute("INSERT INTO binders (id, name, created_at) VALUES (?, 'Main', ?)",
                             (MAIN_BINDER, _now()))
@@ -254,6 +266,22 @@ class Collection:
     @locked
     def add(self, card: dict, foil: bool = False, quantity: int = 1,
             condition: str = "NM", binder_id: int = MAIN_BINDER) -> int:
+        row_id = self._add(card, foil, quantity, condition, binder_id)
+        self.db.commit()
+        return row_id
+
+    @locked
+    def add_many(self, items) -> None:
+        """Add many cards in one go: [(card, foil, quantity, condition, binder_id)]."""
+        try:
+            for card, foil, quantity, condition, binder_id in items:
+                self._add(card, foil, quantity, condition, binder_id)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def _add(self, card: dict, foil: bool, quantity: int, condition: str, binder_id: int) -> int:
         now = _now()
         lang = card.get("lang", "en")
         row = self.db.execute(
@@ -262,7 +290,6 @@ class Collection:
         if row:
             self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
                             (quantity, now, row["id"]))
-            self.db.commit()
             return row["id"]
         f = card_fields(card)
         f.update(binder_id=binder_id, lang=lang, foil=int(foil), condition=condition,
@@ -270,7 +297,7 @@ class Collection:
         cur = self.db.execute(
             f"INSERT INTO cards ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})",  # nosec B608 - keys are our own column names
             tuple(f.values()))
-        self.db.commit()
+        self._remember_prices(card, only_new=True)
         return cur.lastrowid
 
     @locked
@@ -454,11 +481,95 @@ class Collection:
                                     "price_tix=? WHERE scryfall_id=?", (usd, foil, eur, eur_foil, tix, card["id"]))
                     self.db.execute("UPDATE deck_cards SET price_usd=?, price_eur=?, price_tix=? WHERE scryfall_id=?",
                                     (usd, eur, tix, card["id"]))
+                    self._remember_prices(card)
                     n += 1
                 self.db.commit()
             if progress:
                 progress(min(i + 75, len(ids)), len(ids))
         return n
+
+    # ------------------------------------------------------- price history
+    def _remember_prices(self, card: dict, only_new: bool = False) -> None:
+        """Note today's prices of a Scryfall card (caller holds the lock and commits)."""
+        vals = tuple(_price(card, k) for k in ("usd", "usd_foil", "eur", "eur_foil", "tix"))
+        if not card.get("id") or all(v is None for v in vals):
+            return
+        verb = "INSERT OR IGNORE" if only_new else "INSERT OR REPLACE"
+        self.db.execute(f"{verb} INTO price_history (scryfall_id, day, price_usd, price_usd_foil, "  # nosec B608 - fixed verb
+                        "price_eur, price_eur_foil, price_tix) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (card["id"], date.today().isoformat(), *vals))
+
+    def _seed_history(self) -> None:
+        """First run with price history: start it from the prices we already have."""
+        if self.db.execute("SELECT 1 FROM price_history LIMIT 1").fetchone():
+            return
+        self.db.execute(
+            """INSERT OR IGNORE INTO price_history (scryfall_id, day, price_usd, price_usd_foil,
+                                                    price_eur, price_eur_foil, price_tix)
+               SELECT scryfall_id, ?, MAX(price_usd), MAX(price_usd_foil), MAX(price_eur),
+                      MAX(price_eur_foil), MAX(price_tix)
+               FROM cards GROUP BY scryfall_id""", (date.today().isoformat(),))
+
+    @locked
+    def price_days(self) -> int:
+        """How many days of price history there are."""
+        return self.db.execute("SELECT COUNT(DISTINCT day) FROM price_history").fetchone()[0]
+
+    @locked
+    def card_history(self, scryfall_id: str, foil: bool, since: str = "") -> list[tuple[str, float]]:
+        """[(day, price)] of one card in the chosen market's currency (not converted)."""
+        rows = self.db.execute("SELECT * FROM price_history WHERE scryfall_id=? AND day>=? ORDER BY day",
+                               (scryfall_id, since)).fetchall()
+        out = []
+        for r in rows:
+            p = self.prices.row_price(r, foil)
+            if p is not None:
+                out.append((r["day"], p))
+        return out
+
+    @locked
+    def value_history(self, binder_id: int | None = None, since: str = "") -> list[tuple[str, float]]:
+        """[(day, value)] of the cards you have now, at each day's prices (market currency).
+
+        Only price changes move the line, not adding or removing cards. A card's price carries on
+        from its last known day; before its first known day, its first price is used.
+        """
+        where, args = ("WHERE binder_id = ?", (binder_id,)) if binder_id is not None else ("", ())
+        held: dict[tuple[str, bool], int] = {}
+        for r in self.db.execute(f"SELECT scryfall_id, foil, SUM(quantity) AS q FROM cards {where} "  # nosec B608 - fixed WHERE
+                                 "GROUP BY scryfall_id, foil", args):
+            held[(r["scryfall_id"], bool(r["foil"]))] = r["q"]
+        if not held:
+            return []
+        ids = sorted({k[0] for k in held})
+        hist: dict[str, list[tuple[str, sqlite3.Row]]] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for r in self.db.execute(f"SELECT * FROM price_history WHERE scryfall_id IN ({','.join('?' * len(chunk))}) "  # nosec B608 - placeholders only
+                                     "ORDER BY day", chunk):
+                hist.setdefault(r["scryfall_id"], []).append((r["day"], r))
+        days = sorted({d for rows in hist.values() for d, _ in rows if d >= since})
+        if not days:
+            return []
+        total = {d: 0.0 for d in days}
+        for (sid, foil), qty in held.items():
+            rows = [(d, self.prices.row_price(r, foil)) for d, r in hist.get(sid, [])]
+            rows = [(d, p) for d, p in rows if p is not None]
+            if not rows:
+                continue
+            j, price = 0, rows[0][1]
+            for d in days:
+                while j < len(rows) and rows[j][0] <= d:
+                    price = rows[j][1]
+                    j += 1
+                total[d] += qty * price
+        return [(d, total[d]) for d in days]
+
+    @locked
+    def forget_old_history(self, keep_days: int = 3 * 365) -> None:
+        cut = (date.today() - timedelta(days=keep_days)).isoformat()
+        self.db.execute("DELETE FROM price_history WHERE day < ?", (cut,))
+        self.db.commit()
 
     def export_csv(self, path: Path, binder_id: int | None = None) -> None:
         """Export in ManaBox's CSV layout, which Moxfield, Archidekt, Deckbox, Dragon Shield,

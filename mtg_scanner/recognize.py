@@ -17,11 +17,14 @@ import cv2
 import numpy as np
 
 from .identify import CardReading
+from .scryfall import LANGUAGE_NAMES, language_code, with_english_prices
 from .visual import PointMatcher, VisualIndex, card_pictures, enhance
 
 SURE_POINTS = 25         # this many matching points, well clear of the runner-up = sure
 CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up's points
 MIN_POINTS = 12          # fewer than this: the picture says nothing useful
+FOIL_SCORE = 0.15          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
+FOREIGN_TEXT_SHARE = 0.12   # under this share of the matching points in the text box: other language?
 
 
 class NotRecognised(Exception):
@@ -105,6 +108,59 @@ class Recognizer:
         return {f"{card['id']}:{face}": (card["id"], name, url.replace("/small/", "/normal/", 1))
                 for face, name, url in card_pictures(card)}
 
+    def _text_differs(self, photo, best: Match) -> bool:
+        """Art matches but the rules text doesn't: probably printed in another language."""
+        ref = self._reference(best.key, best.normal_url)
+        if ref is None:
+            return False
+        n, text = max(self.points.text_match(photo[0], ref), self.points.text_match(photo[1], ref))
+        return n >= SURE_POINTS and text < FOREIGN_TEXT_SHARE * n
+
+    def _in_language(self, card: dict, reading: CardReading) -> dict:
+        """The same printing in the language the card is printed in, if Scryfall has it."""
+        lang = language_code(reading.language) if reading else None
+        reading.language = lang or (reading.language if reading else None)
+        if not lang or lang == "en" or card.get("lang", "en") == lang:
+            return card
+        name = LANGUAGE_NAMES.get(lang, lang)
+        try:
+            alt = self.scryfall.by_set_number(card.get("set", ""), card.get("collector_number", ""), lang)
+        except Exception:
+            alt = None
+        if alt and alt.get("lang") == lang:
+            reading.notes = (reading.notes + f" · {name}").strip(" ·")
+            return with_english_prices(alt, card)
+        reading.notes = (reading.notes + f" · looks {name}, but Scryfall doesn't list this printing in "
+                         f"{name}, so the English one is used").strip(" ·")
+        return card
+
+    def _foil(self, img, result: "Result", match: Match | None) -> Result:
+        """Decide foil: Scryfall's list of finishes first, then the AI's reading, then the sheen."""
+        card, reading = result.card, result.reading
+        finishes = set(card.get("finishes") or [])
+        if finishes and not finishes & {"foil", "etched"}:
+            reading.foil = False                  # never made in foil
+            return result
+        if finishes and "nonfoil" not in finishes:
+            reading.foil = True                   # only made in foil
+            return result
+        if reading.foil or match is None:
+            return result
+        try:
+            # compare with the printing's own picture: other languages are scanned with other colours
+            path = self.scryfall.image_path(card) if card.get("lang", "en") != "en" \
+                else self.scryfall.image_path_for_url(match.normal_url)
+            ref = cv2.imread(str(path)) if path else None
+            score = self.points.foil_score(img, ref) if ref is not None else None
+        except Exception:
+            score = None
+        if score is not None and score >= FOIL_SCORE:
+            reading.foil = True
+            if reading.confidence == "high":
+                reading.confidence = "medium"     # so it's checked rather than added straight away
+            reading.notes = (reading.notes + " · looks shiny, so Foil is on: please check").strip(" ·")
+        return result
+
     # ----------------------------------------------------------------- main
     def identify(self, img: np.ndarray, reader=None) -> Result:
         img = enhance(img)
@@ -123,7 +179,15 @@ class Recognizer:
                 reading = CardReading(name=card["name"], set_code=card.get("set"),
                                       collector_number=card.get("collector_number"), confidence="high",
                                       notes=f"Matched by picture ({best.points} matching points)")
-                return Result(card, reading, "picture", best.points)
+                if self._text_differs(photo, best):
+                    # the art matches but the text doesn't: ask the AI which language it is
+                    ai = reader.read(img) if reader is not None else None
+                    if ai and ai.language:
+                        reading.language, reading.foil = ai.language, ai.foil
+                        card = self._in_language(card, reading)
+                    elif reader is None:
+                        reading.notes += " · the text doesn't match the English card: it may be in another language"
+                return self._foil(img, Result(card, reading, "picture", best.points), best)
 
         # 2. ask the AI, then let the picture confirm or overrule it
         reading = reader.read(img) if reader is not None else None
@@ -149,7 +213,8 @@ class Recognizer:
                 reading.confidence = "high" if sure else "medium"
                 reading.notes = f"Read by AI, confirmed by picture ({ai_best.points} matching points)"
                 self._remember(card, ai_best)
-                return Result(card, reading, "picture + AI", ai_best.points)
+                return self._foil(img, Result(self._in_language(card, reading), reading, "picture + AI",
+                                              ai_best.points), ai_best)
         if best and self._sure(ranked):
             # the AI misread (or read nothing), but the picture is clear
             card = self.scryfall.by_id(best.scryfall_id)
@@ -159,21 +224,24 @@ class Recognizer:
                     note += f"; the AI read “{reading.name}”"
                 reading = CardReading(name=card["name"], set_code=card.get("set"),
                                       collector_number=card.get("collector_number"), confidence="medium",
+                                      language=reading.language if reading else None,
                                       foil=bool(reading and reading.foil), notes=note)
-                return Result(card, reading, "picture", best.points)
+                return self._foil(img, Result(self._in_language(card, reading), reading, "picture", best.points),
+                                  best)
         if ai_card and not ranked:
-            return Result(ai_card, reading, "AI", 0)      # no pictures to compare: trust the AI as before
+            return self._foil(img, Result(self._in_language(ai_card, reading), reading, "AI", 0), None)   # no pictures
         if ai_card:
             # the picture couldn't confirm the AI's answer: never "high", and "low" if it looks like another card
             reading.confidence = "low" if best and best.name.lower() not in _face_names(ai_card) else \
                 ("medium" if reading.confidence == "high" else reading.confidence)
             reading.notes = "Read by AI; the picture couldn't confirm it, so please check"
-            return Result(ai_card, reading, "AI", best.points if best else 0)
+            return self._foil(img, Result(self._in_language(ai_card, reading), reading, "AI",
+                                          best.points if best else 0), None)
         if best:
             card = self.scryfall.by_id(best.scryfall_id)
             if card:
                 reading = CardReading(name=card["name"], set_code=card.get("set"),
                                       collector_number=card.get("collector_number"), confidence="low",
                                       notes=f"Best guess by picture ({best.points} matching points): please check")
-                return Result(card, reading, "picture", best.points)
+                return self._foil(img, Result(card, reading, "picture", best.points), best)
         raise NotRecognised("Couldn't recognise this card. Try more light, less glare, or hold it closer.")

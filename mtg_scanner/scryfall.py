@@ -290,3 +290,40 @@ def _same_name(name: str, card: dict) -> bool:
     names = [card.get("name", "")] + [f.get("name", "") for f in card.get("card_faces") or []]
     names += [card.get("printed_name", "")]
     return any(target and (target in norm(n) or norm(n) in target) for n in names if n)
+
+
+def has_prices(card: dict) -> bool:
+    prices = card.get("prices") or {}
+    return any(prices.get(k) for k in ("usd", "usd_foil", "usd_etched", "eur", "eur_foil", "tix"))
+
+
+def with_english_prices(card: dict, english: dict) -> dict:
+    """Scryfall often has no prices for other languages: use the English printing's then."""
+    if has_prices(card):
+        return card
+    return {**card, "prices": dict(english.get("prices") or {})}
+
+
+# Ways apps and people write a card's language -> Scryfall's language code.
+LANGUAGE_CODES = {"en": "en", "english": "en", "de": "de", "german": "de", "deutsch": "de", "fr": "fr", "french": "fr",
+         "it": "it", "italian": "it", "es": "es", "spanish": "es", "sp": "es", "pt": "pt", "portuguese": "pt",
+         "ja": "ja", "jp": "ja", "japanese": "ja", "ko": "ko", "kr": "ko", "korean": "ko", "ru": "ru",
+         "russian": "ru", "zhs": "zhs", "zhcn": "zhs", "cs": "zhs", "chinesesimplified": "zhs",
+         "simplifiedchinese": "zhs", "chinese": "zhs", "zht": "zht", "zhtw": "zht", "ct": "zht",
+         "chinesetraditional": "zht", "traditionalchinese": "zht", "ph": "ph", "phyrexian": "ph",
+         "he": "he", "hebrew": "he", "la": "la", "latin": "la", "grc": "grc", "ar": "ar", "arabic": "ar",
+         "sa": "sa", "sanskrit": "sa"}
+LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "it": "Italian", "es": "Spanish",
+                  "pt": "Portuguese", "ja": "Japanese", "ko": "Korean", "ru": "Russian",
+                  "zhs": "Simplified Chinese", "zht": "Traditional Chinese", "ph": "Phyrexian", "he": "Hebrew",
+                  "la": "Latin", "grc": "Ancient Greek", "ar": "Arabic", "sa": "Sanskrit"}
+
+
+def language_code(text: str | None) -> str | None:
+    """Scryfall's code for a language however it's written ("Deutsch", "jp", "zh-TW" ...), or None."""
+    key = re.sub(r"[^a-z]", "", (text or "").lower())
+    if key in ("zh", "zhcn", "zhhans"):
+        return "zhs"
+    if key in ("zhhant",):
+        return "zht"
+    return LANGUAGE_CODES.get(key)

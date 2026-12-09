@@ -14,7 +14,7 @@ Scan Magic: The Gathering cards with a webcam. An AI vision model **running on y
 
 ## Install on Windows (easiest)
 
-Double-click **`MTG Card Scanner Setup.exe`** and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup:
+Download **[`MTG Card Scanner Setup.exe`](downloads/MTG%20Card%20Scanner%20Setup.exe)** from the `downloads` folder (on GitHub, open it and click the download button), double-click it and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup:
 - installs Python 3.12 from python.org if Python isn't on the PC yet, after checking the download is signed by the Python Software Foundation (if you already have Python 3.10 or newer, it uses that);
 - downloads the app's parts (OpenCV, NumPy, Pillow and more, about 100 MB) into the app's own folder, `%LOCALAPPDATA%\Programs\MTG Card Scanner`, in the exact versions the app is tested with;
 - adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*.

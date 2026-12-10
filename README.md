@@ -282,6 +282,11 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 - The outline is green when a card is found and orange while it is being read.
 - Keep the whole card in view, not touching the edge of the picture.
 
+### Your data is safe
+- **Daily backups:** once a day the app copies your collection to the `backups` folder in its data folder (`%USERPROFILE%\.mtg_scanner` on Windows, `~/.mtg_scanner` elsewhere). The last 7 days are kept.
+- **If the collection file is ever damaged** (for example by a power cut mid-save), the app says so when it starts and offers to put back the newest good backup. The damaged file is renamed and kept, never deleted.
+- **If something goes wrong:** the app carries on scanning, and the details go into `error.log` in the same folder. Send that file along if you report a problem.
+
 ## Files
 
 ```

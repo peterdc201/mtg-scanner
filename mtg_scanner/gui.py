@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import json
 import queue
+import sys
 import time
 import threading
 from datetime import date
@@ -16,7 +17,7 @@ import customtkinter as ctk
 import cv2
 from PIL import Image
 
-from . import setup_ai, window_icon
+from . import backups, crashlog, setup_ai, window_icon
 from . import theme as T
 from .camera import (PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, find_card, list_cameras,
                      phone_url, sharpness, warp_card)
@@ -139,6 +140,7 @@ class App:
         self.data_changed()
         self.root.after(2000, self.start_tagging)
         self.root.after(8000, self._maybe_update_index)
+        self.root.after(15000, self._daily_backup)
 
         root.bind("<space>", lambda e: self._key(self.scan_now, e))
         root.bind("<Return>", lambda e: self._key(self.add_current, e))
@@ -1055,6 +1057,20 @@ class App:
 
     # ------------------------------------------------------- camera loop
     def tick(self) -> None:
+        # Whatever goes wrong in one frame, the camera loop must keep running.
+        try:
+            self._tick()
+        except Exception:
+            crashlog.write("camera loop", *sys.exc_info())
+            now = time.monotonic()
+            if now - getattr(self, "_last_loop_error", 0) > 10:
+                self._last_loop_error = now
+                self.set_status("Something went wrong with that frame; scanning carries on. "
+                                "(Details are in error.log in the app's data folder.)", "error")
+        finally:
+            self.root.after(30, self.tick)
+
+    def _tick(self) -> None:
         self._drain_results()
         if self.tab.get() == "Scan":   # don't scan while you're building decks
             frame = self.camera.read() if self.camera.is_open() else None
@@ -1078,7 +1094,15 @@ class App:
                     self._auto_scan_step(frame)
             elif not self.camera.is_open() and not isinstance(self.camera, _NoCamera):
                 self.set_status("This camera isn't working. Pick another one in the Camera menu below.", "error")
-        self.root.after(30, self.tick)
+
+    def _daily_backup(self) -> None:
+        """Copy the collection to the backups folder once a day (in the background)."""
+        def work():
+            try:
+                backups.daily(self.collection.db, self.data_dir, self.collection.lock)
+            except Exception:
+                crashlog.write("backup", *sys.exc_info())
+        threading.Thread(target=work, name="backup", daemon=True).start()
 
     # ------------------------------------------------------- camera watchdog
     def _watch_feed(self, frame) -> None:
@@ -1087,9 +1111,10 @@ class App:
         if now - self._feed_seen > 1.0:      # back on the Scan tab: start counting afresh
             self._feed_ok = now
         self._feed_seen = now
-        if isinstance(self.camera, _NoCamera) or not self.camera.is_open():
+        if isinstance(self.camera, _NoCamera) or (not self.camera.is_open() and not self._feed_restarts):
             self._feed_ok = now              # switching, or no camera: nothing to watch
             return
+        # (a camera that didn't come back after a restart is tried again, up to MAX_AUTO_RESTARTS)
         if frame is not None and not self._feed_bad(frame):
             self._feed_ok = now
             if self._feed_restarts:
@@ -1211,7 +1236,10 @@ class App:
     def _scan_worker(self, img) -> None:
         try:
             result = self.recognizer.identify(img, self.reader)
-            self.scryfall.image_path(result.card)  # warm the image cache off the UI thread
+            try:
+                self.scryfall.image_path(result.card)  # warm the image cache off the UI thread
+            except Exception:  # nosec B110 - the picture loads later; the card was still found
+                pass
             self.results.put(("card", (result.card, result.reading)))
         except NotRecognised as e:
             self.results.put(("error", str(e) + ("" if self.visual_index.count() else

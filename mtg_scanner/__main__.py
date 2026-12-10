@@ -1,9 +1,38 @@
 import argparse
-import customtkinter as ctk
+import sys
 from pathlib import Path
+from tkinter import messagebox
 
-from . import window_icon
-from .gui import App
+import customtkinter as ctk
+
+from . import backups, crashlog, window_icon
+
+
+def check_collection(data_dir: Path, root) -> bool:
+    """Before starting: if the collection file is damaged, offer the newest good backup.
+    Returns False if the app shouldn't start."""
+    db = data_dir / "collection.db"
+    if not db.exists() or backups.is_good(db):
+        return True
+    good = backups.newest_good(data_dir)
+    if good is not None:
+        day = good.stem.replace("collection-", "")
+        if messagebox.askyesno(
+                "Collection file damaged",
+                "Your collection file is damaged and can't be opened.\n\n"
+                f"Put back the automatic backup from {day}? Cards added after that day would need "
+                "adding again.\n\nThe damaged file is kept (renamed), not deleted.", parent=root):
+            backups.restore(good, db)
+            return True
+    if messagebox.askyesno(
+            "Collection file damaged",
+            "Your collection file is damaged and can't be opened"
+            + (", and there's no good backup to put back." if good is None else ".")
+            + "\n\nStart with an empty collection? The damaged file is kept (renamed) in\n"
+            f"{data_dir}\nso it isn't lost.", parent=root):
+        backups.set_aside(db)
+        return True
+    return False
 
 
 def main() -> None:
@@ -23,10 +52,25 @@ def main() -> None:
 
     ctk.set_appearance_mode("dark")
     window_icon.set_app_id()
+    crashlog.install(args.data)
     root = ctk.CTk()
+    crashlog.install(args.data, root)
     window_icon.apply(root, args.data)
-    App(root, args.data, camera_index=args.camera, reader_pref=args.reader,
-        model=args.model, ollama_url=args.ollama_url)
+    try:
+        if not check_collection(args.data, root):
+            root.destroy()
+            return
+        from .gui import App
+        App(root, args.data, camera_index=args.camera, reader_pref=args.reader,
+            model=args.model, ollama_url=args.ollama_url)
+    except Exception:
+        # without this the window would just never appear (there's no console to show the error)
+        crashlog.write("start", *sys.exc_info())
+        messagebox.showerror("MTG Card Scanner couldn't start",
+                             f"{sys.exc_info()[1]}\n\nDetails were saved in:\n{crashlog.log_path()}",
+                             parent=root)
+        root.destroy()
+        return
     root.mainloop()
 
 

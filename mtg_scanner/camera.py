@@ -5,6 +5,9 @@ upright image, which is much easier for the vision model or OCR to read.
 """
 from __future__ import annotations
 
+import threading
+import time
+
 import cv2
 import numpy as np
 
@@ -199,12 +202,68 @@ def sharpness(img: np.ndarray) -> float:
 RESOLUTIONS = [(1920, 1080), (1280, 720), (640, 480)]
 
 
+class _SafeCapture:
+    """A webcam shared by the reading thread and the window: one call at a time.
+
+    A webcam that hangs can keep a read() waiting for seconds. Settings changes from the window
+    then give up after a moment instead of freezing it.
+    """
+
+    def __init__(self, cap):
+        self._cap = cap
+        self.lock = threading.Lock()
+
+    def read(self):
+        with self.lock:
+            return self._cap.read()
+
+    def set(self, prop, value) -> bool:
+        if not self.lock.acquire(timeout=1.0):
+            return False
+        try:
+            return bool(self._cap.set(prop, value))
+        finally:
+            self.lock.release()
+
+    def get(self, prop) -> float:
+        if not self.lock.acquire(timeout=1.0):
+            return 0.0
+        try:
+            return float(self._cap.get(prop))
+        finally:
+            self.lock.release()
+
+    def isOpened(self) -> bool:   # noqa: N802 - same name as OpenCV's
+        return bool(self._cap.isOpened())
+
+    def release(self, wait: float = 1.0) -> bool:
+        """Close the webcam. False if a read is stuck: the reading thread closes it when it returns."""
+        if not self.lock.acquire(timeout=wait):
+            return False
+        try:
+            if not getattr(self, "_released", False):
+                self._released = True
+                self._cap.release()
+            return True
+        finally:
+            self.lock.release()
+
+
 class Camera:
+    """A webcam. A background thread reads it, so a webcam that hangs never freezes the window;
+    read() gives each new picture once (None when there's nothing new yet)."""
+
     def __init__(self, index: int = 0, tuning: dict | None = None):
         self.index = index
         self.resolution: tuple[int, int] | None = None
+        self._frame = None
+        self._fresh = False
+        self._frame_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._closed = False
         backend = cv2.CAP_DSHOW if hasattr(cv2, "CAP_DSHOW") and _is_windows() else cv2.CAP_ANY
-        self.cap = cv2.VideoCapture(index, backend)
+        self.cap = _SafeCapture(cv2.VideoCapture(index, backend))
         if not self.cap.isOpened():
             return
         # MJPG lets most USB webcams send HD pictures at a decent frame rate
@@ -216,6 +275,27 @@ class Camera:
             pass
         if tuning:
             self.apply(tuning)
+        self._thread = threading.Thread(target=self._run, name=f"camera-{index}", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        failures = 0
+        while not self._stop.is_set():
+            try:
+                ok, frame = self.cap.read()
+            except Exception:
+                ok, frame = False, None
+            if self._stop.is_set():
+                break
+            if ok and frame is not None:
+                failures = 0
+                with self._frame_lock:
+                    self._frame, self._fresh = frame, True
+            else:
+                failures += 1                       # unplugged or stuck: don't spin the CPU
+                time.sleep(min(0.02 * failures, 0.5))
+        if self._closed:
+            self.cap.release(wait=5.0)              # a read was stuck when release() was asked
 
     def _best_resolution(self) -> tuple[int, int] | None:
         for w, h in RESOLUTIONS:
@@ -240,13 +320,22 @@ class Camera:
             pass
 
     def is_open(self) -> bool:
-        return self.cap.isOpened()
+        return not self._closed and self.cap.isOpened()
 
     def read(self) -> np.ndarray | None:
-        ok, frame = self.cap.read()
-        return frame if ok else None
+        with self._frame_lock:
+            if not self._fresh:
+                return None
+            self._fresh = False
+            return self._frame
 
     def release(self) -> None:
+        self._closed = True
+        self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)
+            if self._thread.is_alive():
+                return                              # stuck in a read: the thread closes it itself
         self.cap.release()
 
 

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo/logo-512.png" width="160" alt="MTG Card Scanner logo"></p>
+
 # MTG Card Scanner
 
 Scan Magic: The Gathering cards with a webcam. An AI vision model **running on your own PC** reads each card, Scryfall supplies the image, rules text and prices, and the cards go into a local collection you can search, sort and export.

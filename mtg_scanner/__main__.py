@@ -2,6 +2,7 @@ import argparse
 import customtkinter as ctk
 from pathlib import Path
 
+from . import window_icon
 from .gui import App
 
 
@@ -21,7 +22,9 @@ def main() -> None:
     args.data.mkdir(parents=True, exist_ok=True)
 
     ctk.set_appearance_mode("dark")
+    window_icon.set_app_id()
     root = ctk.CTk()
+    window_icon.apply(root, args.data)
     App(root, args.data, camera_index=args.camera, reader_pref=args.reader,
         model=args.model, ollama_url=args.ollama_url)
     root.mainloop()

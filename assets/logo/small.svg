@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Simplified logo for 16-32 px: card, gold frame, gem, two scan brackets. -->
+  <defs>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a34a8"/><stop offset="1" stop-color="#1d1450"/>
+    </linearGradient>
+    <linearGradient id="gem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ece6ff"/><stop offset="1" stop-color="#8a6dff"/>
+    </linearGradient>
+  </defs>
+  <rect x="11" y="2" width="42" height="60" rx="5" fill="#0d0a22"/>
+  <rect x="13" y="4" width="38" height="56" rx="4" fill="url(#field)" stroke="#e0b052" stroke-width="2.5"/>
+  <path d="M32 14L36 28 50 32 36 36 32 50 28 36 14 32 28 28z" fill="#e8bd5c"/>
+  <path d="M32 24L38 32 32 40 26 32z" fill="url(#gem)"/>
+  <g fill="none" stroke="#6ff3ff" stroke-width="2.6" stroke-linecap="round">
+    <path d="M18 15V10H23"/><path d="M46 49V54H41"/>
+  </g>
+</svg>

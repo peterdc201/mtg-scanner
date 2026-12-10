@@ -16,7 +16,7 @@ import customtkinter as ctk
 import cv2
 from PIL import Image
 
-from . import setup_ai
+from . import setup_ai, window_icon
 from . import theme as T
 from .camera import (PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, find_card, list_cameras,
                      phone_url, sharpness, warp_card)
@@ -149,7 +149,10 @@ class App:
     def _build_header(self, reader_name: str) -> None:
         header = ctk.CTkFrame(self.root, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 12))
-        ctk.CTkLabel(header, text="◆", font=T.F(22, "bold"), text_color=T.ACCENT).pack(side="left")
+        try:
+            ctk.CTkLabel(header, text="", image=window_icon.header_logo()).pack(side="left")
+        except Exception:   # the logo is decoration: never let it stop the app
+            ctk.CTkLabel(header, text="◆", font=T.F(22, "bold"), text_color=T.ACCENT).pack(side="left")
         ctk.CTkLabel(header, text="  Card Scanner", font=T.F(22, "bold"), text_color=T.TEXT).pack(side="left")
 
         self.tab = tk.StringVar(value="Scan")

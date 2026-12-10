@@ -23,6 +23,10 @@ ADD_COPIES, REMOVE_COPIES, SET_COPIES = "Add copies", "Remove copies", "Set numb
 NEW_BINDER = "+ New binder…"
 
 
+def _cards(n: int) -> str:
+    return f"{n} card" if n == 1 else f"{n} cards"
+
+
 class CollectionTab(ctk.CTkFrame):
     def __init__(self, master, app):
         super().__init__(master, fg_color="transparent")
@@ -45,14 +49,19 @@ class CollectionTab(ctk.CTkFrame):
         # Binder bar
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x")
-        self.binder_title = T.title(bar, "Binders")
-        self.binder_title.pack(side="left", padx=(0, 14))
-        self.binder_bar = T.segmented(bar, [ALL], self.binder, command=lambda _: self.refresh(), height=34)
-        self.binder_bar.pack(side="left")
+        self.binder_title = T.title(bar, "Binder")
+        self.binder_title.pack(side="left", padx=(0, 12))
+        # a drop-down: you pick a binder on purpose, and it stays tidy however many binders there are
+        self.binder_labels: dict[str, str] = {}          # menu text ("Trade · 42 cards") -> binder name
+        self.binder_choice = tk.StringVar(value=ALL)
+        self.binder_menu = T.option_menu(bar, [ALL], self.binder_choice, command=self._binder_picked, width=280)
+        self.binder_menu.pack(side="left")
+        self.rename_btn = T.button(bar, "Rename", self.rename_binder, width=76)
+        self.rename_btn.pack(side="left", padx=(8, 0))
+        self.delete_btn = T.button(bar, "Delete", self.delete_binder, danger=True, width=70)
+        self.delete_btn.pack(side="left", padx=(6, 0))
         self.toast = ctk.CTkLabel(bar, text="", font=T.F(12, "bold"), text_color=T.OK)
         self.toast.pack(side="left", padx=14)
-        T.button(bar, "Delete", self.delete_binder, danger=True, width=70).pack(side="right")
-        T.button(bar, "Rename", self.rename_binder, width=76).pack(side="right", padx=6)
         T.button(bar, "+ New binder", self.new_binder, primary=True, width=110).pack(side="right")
 
         stats = ctk.CTkFrame(body, fg_color="transparent")
@@ -88,7 +97,7 @@ class CollectionTab(ctk.CTkFrame):
         # right-click (on a Mac also two-finger click / Ctrl-click)
         for seq in ("<Button-3>", *(("<Button-2>", "<Control-Button-1>") if sys.platform == "darwin" else ())):
             tree.bind(seq, self._context_menu)
-        # drag selected cards onto a binder tab to move them there
+        # drag selected cards onto the binder drop-down to move them
         tree.bind("<ButtonPress-1>", self._drag_start, add=True)
         tree.bind("<B1-Motion>", self._drag_motion, add=True)
         tree.bind("<ButtonRelease-1>", self._drag_end, add=True)
@@ -123,6 +132,14 @@ class CollectionTab(ctk.CTkFrame):
     def current_binder(self) -> int | None:
         return self.binder_ids.get(self.binder.get())
 
+    def _binder_picked(self, label: str) -> None:
+        if label == NEW_BINDER:
+            self.new_binder()      # picks the new binder, or goes back to the one shown before
+            self.refresh()
+            return
+        self.binder.set(self.binder_labels.get(label, ALL))
+        self.refresh()
+
     def prices_changed(self) -> None:
         self.table.tree.heading("price", text=self.app.prices.code)
         self.chart.refresh()
@@ -132,8 +149,14 @@ class CollectionTab(ctk.CTkFrame):
         self.binder_ids = {ALL: None, **{b["name"]: b["id"] for b in binders}}
         if self.binder.get() not in self.binder_ids:
             self.binder.set(ALL)
-        self.binder_bar.configure(values=list(self.binder_ids))
-        self.binder_bar.set(self.binder.get())
+        total = sum(b["cards"] for b in binders)
+        self.binder_labels = {f"{ALL} · {_cards(total)}": ALL,
+                              **{f"{b['name']} · {_cards(b['cards'])}": b["name"] for b in binders}}
+        self.binder_menu.configure(values=[*self.binder_labels, NEW_BINDER])
+        self.binder_choice.set(next(k for k, v in self.binder_labels.items() if v == self.binder.get()))
+        bid = self.binder_ids[self.binder.get()]
+        self.rename_btn.configure(state="disabled" if bid is None else "normal")
+        self.delete_btn.configure(state="disabled" if bid in (None, MAIN_BINDER) else "normal")
 
         bid = self.current_binder()
         keep = self.table.selected()
@@ -173,7 +196,7 @@ class CollectionTab(ctk.CTkFrame):
         self.cond.set(row["condition"])
         if len(rows) > 1:
             copies = sum(r["quantity"] for r in rows)
-            note = f"{len(rows)} cards selected ({copies} copies). Drag them onto a binder tab, or right-click."
+            note = f"{len(rows)} cards selected ({copies} copies). Drag them onto the binder menu, or right-click."
         else:
             binder = next((b["name"] for b in self.col.binders() if b["id"] == row["binder_id"]), "")
             note = f"In binder: {binder}"
@@ -358,7 +381,7 @@ class CollectionTab(ctk.CTkFrame):
             m.grab_release()
         return "break"
 
-    # drag and drop onto the binder tabs ------------------------------------
+    # drag and drop onto the binder drop-down ------------------------------------
     def _drag_start(self, event):
         tree = self.table.tree
         iid = tree.identify_row(event.y)
@@ -369,15 +392,29 @@ class CollectionTab(ctk.CTkFrame):
             return "break"
         return None
 
-    def _binder_at(self, x: int, y: int) -> str | None:
+    def _over_binder_bar(self, x: int, y: int) -> bool:
+        """Is the mouse over the binder drop-down (or its label)?"""
         w = self.winfo_containing(x, y)
-        buttons = getattr(self.binder_bar, "_buttons_dict", {})
         while w is not None:
-            for value, btn in buttons.items():
-                if w is btn:
-                    return value if value != ALL else None
+            if w is self.binder_menu or w is self.binder_title:
+                return True
             w = getattr(w, "master", None)
-        return None
+        return False
+
+    def _drop_menu(self, rows, x: int, y: int) -> None:
+        """Cards dropped on the binder drop-down: ask which binder they go to."""
+        m = tk.Menu(self, tearoff=0, bg=T.SURFACE, fg=T.TEXT, activebackground=T.ACCENT,
+                    activeforeground=T.ACCENT_TEXT, font=(T.family(), 11))
+        text = rows[0]["name"] if len(rows) == 1 else f"{len(rows)} cards"
+        m.add_command(label=f"Move {text} to…", state="disabled")
+        for _bid, name in self._targets(rows):
+            m.add_command(label=name, command=lambda n=name: self.move_to(rows, n))
+        m.add_separator()
+        m.add_command(label="New binder…", command=lambda: self.move_to(rows, NEW_BINDER))
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
 
     def _drag_motion(self, event):
         d = self._drag
@@ -398,8 +435,7 @@ class CollectionTab(ctk.CTkFrame):
                      padx=6, pady=4).pack()
             self._binder_hint(True)
         d["ghost"].geometry(f"+{event.x_root + 14}+{event.y_root + 10}")
-        target = self._binder_at(event.x_root, event.y_root)
-        self._highlight(target)
+        self._highlight(self._over_binder_bar(event.x_root, event.y_root))
 
     def _drag_end(self, event):
         d, self._drag = self._drag, None
@@ -410,18 +446,18 @@ class CollectionTab(ctk.CTkFrame):
                 self.table.tree.selection_set(d["collapse"])
             return
         d["ghost"].destroy()
-        self._highlight(None)
+        self._highlight(False)
         self._binder_hint(False)
-        target = self._binder_at(event.x_root, event.y_root)
-        if target:
-            self.move_to(d["rows"], target)
+        if self._over_binder_bar(event.x_root, event.y_root):
+            self._drop_menu(d["rows"], event.x_root, event.y_root)
         return "break"
 
-    def _highlight(self, value: str | None) -> None:
-        for v, btn in getattr(self.binder_bar, "_buttons_dict", {}).items():
-            if v == ALL:
-                continue
-            btn.configure(border_width=2 if v == value else 0, border_color=T.OK)
+    def _highlight(self, on: bool) -> None:
+        if getattr(self, "_lit", False) == on:      # mouse moves fire often: only redraw on a change
+            return
+        self._lit = on
+        self.binder_menu.configure(fg_color=T.ACCENT_SOFT if on else T.SURFACE,
+                                   button_color=T.ACCENT_SOFT if on else T.SURFACE)
 
     def _binder_hint(self, on: bool) -> None:
         # only colours and the label to the right change, so the tabs don't shift under the mouse
@@ -429,7 +465,7 @@ class CollectionTab(ctk.CTkFrame):
         if self._toast_job:
             self.after_cancel(self._toast_job)
             self._toast_job = None
-        self.toast.configure(text="⇠ drop on a binder" if on else "", text_color=T.ACCENT)
+        self.toast.configure(text="⇠ drop on the binder menu" if on else "", text_color=T.ACCENT)
 
     def _ask_new_binder(self) -> str | None:
         res = T.form_dialog(self.app.root, "New binder", [
@@ -444,7 +480,8 @@ class CollectionTab(ctk.CTkFrame):
     def new_binder(self) -> None:
         res = T.form_dialog(self.app.root, "New binder", [
             {"key": "name", "label": "Name", "placeholder": "e.g. Trade, Rares, Commander staples"}], ok_text="Create")
-        if res:
+        if res and res["name"].strip():
+            res["name"] = res["name"].strip()
             try:
                 self.col.add_binder(res["name"])
             except Exception:
@@ -460,7 +497,8 @@ class CollectionTab(ctk.CTkFrame):
             return
         res = T.form_dialog(self.app.root, "Rename binder",
                             [{"key": "name", "label": "Name", "default": self.binder.get()}], ok_text="Rename")
-        if res:
+        if res and res["name"].strip() and res["name"].strip() != self.binder.get():
+            res["name"] = res["name"].strip()
             try:
                 self.col.rename_binder(bid, res["name"])
             except Exception:

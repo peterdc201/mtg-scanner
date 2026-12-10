@@ -197,10 +197,10 @@ Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep fee
 The scan list is saved as you go, so closing the app (or a crash) doesn't lose it: it's still there next time. **Clear** empties it without adding anything. The *Foil* and *Condition* settings stay on for every card you scan until you change them. Your mode choice is remembered.
 
 ### Collection
-- **Binders:** split the collection into binders (Main, Trade, Rares…). *All binders* shows everything. Use **+ New binder**, **Rename** and **Delete** to manage them; deleting a binder moves its cards back to Main.
+- **Binders:** split the collection into binders (Main, Trade, Rares…). Pick the binder to look at from the **Binder** drop-down at the top; it shows how many cards each one holds, and *All binders* shows everything. Use **+ New binder** (also at the bottom of the drop-down), **Rename** and **Delete** to manage them; deleting a binder moves its cards back to Main.
 - **Table:** search and sort the cards. **IN DECKS** shows how many copies of that card your built decks are using.
 - **Moving cards between binders**, three ways:
-  - **Drag:** select cards and drag them onto a binder tab at the top. The tab lights up green; let go to move every copy there.
+  - **Drag:** select cards and drag them onto the **Binder** drop-down at the top. It lights up; let go and pick the binder to move every copy there.
   - **Right-click** a card (or a selection): *Move to binder ▸* lists your binders, plus *New binder…* to make one and move the cards into it in one go. *Move some copies…* moves only part of a stack.
   - **Move to binder…** button below the table: for one card it asks how many copies; for several it moves them all.
 - **Selecting several cards:** Ctrl-click (⌘-click on a Mac) to pick cards one by one, Shift-click to pick a range. Condition and *Remove* also work on the whole selection.

@@ -265,6 +265,8 @@ With it, cards are recognised from their artwork and frame, so blurry or tiny te
 ### Camera tuning
 The app uses your webcam's highest resolution (up to 1080p). The first time you hold a card under a camera, it **tunes the camera** for about 10 seconds: it tries focus positions and, if there's glare or the card is dark, a few exposure levels, and keeps whatever gives the clearest picture. Hold the card still while it does. The result is remembered per camera; press **Tune** next to the camera menu to do it again (e.g. after moving the lamp). Many cheap webcams don't allow manual focus or exposure: then the app says so and relies on its picture cleanup.
 
+**If the picture goes black or freezes:** the app notices by itself and restarts the camera after about 2–3 seconds (8 seconds for a phone camera), keeping your camera settings. If it keeps going black after 3 tries it stops and tells you; check the USB cable (try another port, ideally directly on the PC rather than a hub) and that nothing covers the lens, then press **Restart** next to the camera menu. You can press **Restart** at any time.
+
 ### Faster scanning
 - **Download the picture index** (*Picture matching* on the Scan tab, once). Cards it recognises by their picture don't need the AI at all, which takes a fraction of a second instead of several.
 - The local AI stays loaded for 30 minutes after a scan, and it starts loading as soon as the app opens. So only the very first card after a long break waits for it.

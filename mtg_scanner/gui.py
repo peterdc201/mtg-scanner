@@ -39,6 +39,9 @@ from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
 PREVIEW_W = 520
 STABLE_FRAMES = 8        # card must be steady this many frames before auto-scan
 REMOVED_FRAMES = 10      # card must be gone this many frames before the next auto-scan
+CAMERA_STALL = 2.5       # seconds of black / frozen / missing pictures before the camera is restarted
+PHONE_STALL = 8.0        # a phone over Wi-Fi gets longer: its own connection retries first
+MAX_AUTO_RESTARTS = 3    # automatic restarts in a row before it waits for the Restart button
 MIN_SHARPNESS = 15.0      # below this the card is probably moving
 SETTLED_FRAMES = 60       # held still this long (~2 s): scan even if the webcam is just soft
 SWAP_DISTANCE = 44        # picture fingerprints this far apart: a different card was slid on top
@@ -109,6 +112,11 @@ class App:
         self.busy = False
         self.stable = 0
         self.absent = 0
+        self._feed_ok = time.monotonic()      # camera watchdog: last time a live picture arrived
+        self._feed_seen = time.monotonic()    # last time the feed was looked at (Scan tab open)
+        self._feed_thumb = None
+        self._feed_restarts = 0
+        self._restart_note: str | None = None   # shown once the restarted camera is open
         self.waiting_for_removal = False
         self.last_corners = None
         self.last_frame = None
@@ -421,6 +429,8 @@ class App:
         self.camera_menu.pack(side="left", fill="x", expand=True)
         self.camera_refresh = T.button(pick, "↻", self.find_cameras, width=40)
         self.camera_refresh.pack(side="left", padx=(8, 0))
+        self.restart_btn = T.button(pick, "Restart", lambda: self.restart_camera(), width=64)
+        self.restart_btn.pack(side="left", padx=(8, 0))
         self.tune_btn = T.button(pick, "Tune", self.start_tuning, width=56)
         self.tune_btn.pack(side="left", padx=(8, 0))
         self.root.after(300, self.find_cameras)
@@ -863,7 +873,9 @@ class App:
             if cam.is_open():
                 self.settings.update(camera_source="phone", camera_url=cam.url, camera_name="Phone camera")
                 self._save_settings()
-                self.set_status("Phone connected. Point it down at the card from about 25 cm.", "ok")
+                note, self._restart_note = self._restart_note, None
+                self.set_status(note or "Phone connected. Point it down at the card from about 25 cm.",
+                                "busy" if note else "ok")
             else:
                 self.set_status("Couldn't reach the phone. Is the camera app running, and are the phone "
                                 "and this PC on the same Wi-Fi? Check the address in Camera → Phone camera.",
@@ -873,7 +885,9 @@ class App:
             self.settings.update(camera=cam.index, camera_name=camera_names().get(cam.index) or label,
                                  camera_source="webcam")
             self._save_settings()
-            self.set_status("Hold a card under the camera on a dark, plain background.", "info")
+            note, self._restart_note = self._restart_note, None
+            self.set_status(note or "Hold a card under the camera on a dark, plain background.",
+                            "busy" if note else "info")
         else:
             self.set_status("That camera didn't start. It may be in use by another program.", "error")
 
@@ -1041,6 +1055,7 @@ class App:
         self._drain_results()
         if self.tab.get() == "Scan":   # don't scan while you're building decks
             frame = self.camera.read() if self.camera.is_open() else None
+            self._watch_feed(frame)
             if frame is not None:
                 self.last_frame = frame
                 h, w = frame.shape[:2]
@@ -1061,6 +1076,63 @@ class App:
             elif not self.camera.is_open() and not isinstance(self.camera, _NoCamera):
                 self.set_status("This camera isn't working. Pick another one in the Camera menu below.", "error")
         self.root.after(30, self.tick)
+
+    # ------------------------------------------------------- camera watchdog
+    def _watch_feed(self, frame) -> None:
+        """Restart the camera by itself when its picture goes black, freezes or stops coming."""
+        now = time.monotonic()
+        if now - self._feed_seen > 1.0:      # back on the Scan tab: start counting afresh
+            self._feed_ok = now
+        self._feed_seen = now
+        if isinstance(self.camera, _NoCamera) or not self.camera.is_open():
+            self._feed_ok = now              # switching, or no camera: nothing to watch
+            return
+        if frame is not None and not self._feed_bad(frame):
+            self._feed_ok = now
+            if self._feed_restarts:
+                self._feed_restarts = 0
+                self.set_status("Camera is back. Put a card under it.", "ok")
+            return
+        limit = PHONE_STALL if self.camera.index == PHONE_INDEX else CAMERA_STALL
+        if now - self._feed_ok < limit or self._feed_restarts >= MAX_AUTO_RESTARTS:
+            return
+        self._feed_restarts += 1
+        if self._feed_restarts >= MAX_AUTO_RESTARTS:
+            self.restart_camera("The camera keeps going black. Trying once more… If it stays black, "
+                                "check its cable (try another USB port) and that nothing covers the lens, "
+                                "then press Restart.")
+        else:
+            self.restart_camera("The camera stopped sending a picture. Restarting it…")
+
+    def _feed_bad(self, frame) -> bool:
+        """A black picture, or exactly the same picture over and over (a stuck driver)."""
+        thumb = cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA)
+        if float(thumb.max()) < 12:           # all black
+            return True
+        frozen = self._feed_thumb is not None and self._feed_thumb.shape == thumb.shape and \
+            not cv2.absdiff(thumb, self._feed_thumb).any()
+        self._feed_thumb = thumb
+        return frozen and self.camera.index != PHONE_INDEX   # a phone only sends new pictures
+
+    def restart_camera(self, message: str | None = None) -> None:
+        """Close the camera and open it again: fixes a feed that went black or froze."""
+        if isinstance(self.camera, _NoCamera):
+            return                            # already switching
+        if message is None:                   # pressed by hand: try automatic restarts again too
+            self._feed_restarts = 0
+        if self.tuner is not None:
+            self.tuner.cancel()
+            self.tuner = None
+        self._feed_ok = time.monotonic() + 5  # give the camera time to wake up
+        self._restart_note = message
+        self._feed_thumb = None
+        if self.camera.index == PHONE_INDEX:
+            url = getattr(self.camera, "url", None) or self.settings.get("camera_url")
+            if url:
+                self.select_phone(url)
+        else:
+            self.select_camera(self.camera.index, self.camera_var.get())
+        self.set_status(message or "Restarting the camera…", "busy")
 
     def _auto_scan_step(self, frame) -> None:
         if self.last_corners is None:

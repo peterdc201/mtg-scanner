@@ -128,7 +128,8 @@ def _jpeg_b64(image_bgr: np.ndarray) -> str:
 # ---------------------------------------------------------------------------
 # Local vision model through Ollama (https://ollama.com)
 # ---------------------------------------------------------------------------
-DEFAULT_LOCAL_MODEL = "qwen2.5vl:7b"
+DEFAULT_LOCAL_MODEL = "qwen3-vl:8b-instruct"   # Qwen3-VL: free, Apache-2.0, reads card text well
+LIGHT_LOCAL_MODEL = "qwen3-vl:4b-instruct"     # about twice as fast, for PCs without a strong graphics card
 KEEP_ALIVE = "30m"           # keep the model in memory between scans (Ollama's own default is 5 minutes)
 AI_SIZE = (504, 704)         # picture size sent to the AI: about a third less to look at than the full
                              # 630 x 880 card, still big enough to read the set code and number
@@ -141,7 +142,7 @@ VISION_FAMILIES = ("qwen3-vl", "qwen2.5vl", "gemma3", "llama3.2-vision", "minicp
 
 
 class OllamaReader:
-    """Runs a vision model locally. Install Ollama, then: ollama pull qwen2.5vl:7b"""
+    """Runs a vision model locally. Install Ollama, then: ollama pull qwen3-vl:8b-instruct"""
 
     def __init__(self, model: str | None = None, url: str = "http://localhost:11434"):
         import requests
@@ -183,7 +184,7 @@ class OllamaReader:
     def read(self, image_bgr: np.ndarray) -> CardReading:
         small = cv2.resize(image_bgr, AI_SIZE, interpolation=cv2.INTER_AREA) \
             if image_bgr.shape[1] > AI_SIZE[0] else image_bgr
-        resp = self.requests.post(f"{self.url}/api/chat", timeout=300, json={
+        body = {
             "model": self.model,
             "stream": False,
             "keep_alive": KEEP_ALIVE,
@@ -194,7 +195,10 @@ class OllamaReader:
                 {"role": "user", "content": "Identify this card. Reply with JSON only.",
                  "images": [_jpeg_b64(small)]},
             ],
-        })
+        }
+        if self.model.startswith("qwen3"):
+            body["think"] = False    # answer straight away: no hidden reasoning before the JSON
+        resp = self.requests.post(f"{self.url}/api/chat", timeout=300, json=body)
         if resp.status_code != 200:
             raise RuntimeError(f"Ollama error {resp.status_code}: {resp.text[:200]}")
         return reading_from_json(resp.json()["message"]["content"])

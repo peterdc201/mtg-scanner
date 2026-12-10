@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from .identify import DEFAULT_LOCAL_MODEL, VISION_FAMILIES
+from .identify import DEFAULT_LOCAL_MODEL, LIGHT_LOCAL_MODEL, VISION_FAMILIES
 
 DOWNLOAD_PAGE = "https://ollama.com/download"
 WINDOWS_INSTALLER = "https://ollama.com/download/OllamaSetup.exe"
@@ -34,9 +34,12 @@ SIGNER = "Ollama"          # the Windows installer must carry a valid signature 
 
 # Models offered in the setup window: (label, model, approx download in GB)
 MODELS = [
-    ("Best accuracy · 6 GB", DEFAULT_LOCAL_MODEL, 6.0),
-    ("Faster · lighter PCs · 3 GB", "qwen2.5vl:3b", 3.2),
+    ("Best accuracy · 6 GB", DEFAULT_LOCAL_MODEL, 6.1),
+    ("Faster · lighter PCs · 3 GB", LIGHT_LOCAL_MODEL, 3.3),
 ]
+NEW_FAMILY = "qwen3-vl"
+OLD_FAMILIES = ("qwen2.5vl",)    # earlier default models, offered for removal after an upgrade
+MIN_OLLAMA = (0, 12, 7)          # first Ollama version that can run Qwen3-VL
 
 Progress = Callable[[str, float | None], None]   # (message, fraction 0..1 or None)
 
@@ -64,6 +67,32 @@ def installed_models(url: str) -> list[str] | None:
         return [m["name"] for m in r.json().get("models", [])]
     except Exception:
         return None
+
+
+def ollama_version(url: str) -> tuple[int, ...] | None:
+    """Ollama's version, e.g. (0, 12, 7), or None if it can't be read."""
+    try:
+        text = requests.get(f"{url.rstrip('/')}/api/version", timeout=3).json().get("version", "")
+        parts = []
+        for piece in text.split("-")[0].split("."):
+            if not piece.isdigit():
+                break
+            parts.append(int(piece))
+        return tuple(parts) or None
+    except Exception:
+        return None
+
+
+def old_models(models: list[str]) -> list[str]:
+    """Installed models from an earlier default that the new one replaces."""
+    return [m for m in models if m.split(":")[0] in OLD_FAMILIES]
+
+
+def delete_model(url: str, model: str) -> None:
+    """Remove a model from Ollama to free its disk space."""
+    r = requests.delete(f"{url.rstrip('/')}/api/delete", json={"model": model}, timeout=30)
+    if r.status_code not in (200, 404):
+        raise SetupError(f"Ollama couldn't remove {model}: {r.text[:200]}")
 
 
 def has_vision_model(models: list[str]) -> bool:
@@ -220,6 +249,8 @@ def pull_model(url: str, model: str, stop: threading.Event, progress: Progress) 
     with requests.post(f"{url.rstrip('/')}/api/pull", json={"model": model, "stream": True},
                        stream=True, timeout=(10, 600)) as r:
         if r.status_code != 200:
+            if "newer version" in r.text:
+                raise SetupError(f"{model} needs a newer Ollama. Update Ollama from ollama.com, then press Retry.")
             raise SetupError(f"Ollama couldn't download {model}: {r.text[:200]}")
         for line in r.iter_lines():
             if stop.is_set():
@@ -247,6 +278,23 @@ def pull_model(url: str, model: str, stop: threading.Event, progress: Progress) 
 # ---------------------------------------------------------------------------
 # The whole flow
 # ---------------------------------------------------------------------------
+def install_windows(url: str, stop: threading.Event, progress: Progress, what: str) -> None:
+    """Download Ollama's signed installer, run it (installs or updates), then wait for Ollama."""
+    with tempfile.TemporaryDirectory(prefix="mtg-ollama-") as tmp:
+        setup = download_installer(Path(tmp), stop, progress)
+        progress("Checking the installer's signature…", None)
+        verify_signature(setup)
+        progress(f"{what}: finish the installer window that opened…", None)
+        proc = run_installer(setup)
+        while proc.poll() is None:          # keep the file until the installer is done
+            if stop.is_set():
+                raise Cancelled("Cancelled")
+            stop.wait(1)
+    if installed_models(url) is None and (path := find_ollama()):
+        start_ollama(path)
+    wait_for_server(url, stop, 120, progress, "Waiting for Ollama to start…")
+
+
 def run_setup(url: str, model: str, size_gb: float, stop: threading.Event, progress: Progress,
               open_page: Callable[[], None] | None = None) -> str:
     """Install/start Ollama if needed and download the model. Returns the model name."""
@@ -261,24 +309,31 @@ def run_setup(url: str, model: str, size_gb: float, stop: threading.Event, progr
             start_ollama(path)
             wait_for_server(url, stop, 60, progress, "Starting Ollama…")
         elif sys.platform == "win32":
-            with tempfile.TemporaryDirectory(prefix="mtg-ollama-") as tmp:
-                setup = download_installer(Path(tmp), stop, progress)
-                progress("Checking the installer's signature…", None)
-                verify_signature(setup)
-                progress("Installing Ollama: finish the installer window that opened…", None)
-                proc = run_installer(setup)
-                while proc.poll() is None:          # keep the file until the installer is done
-                    if stop.is_set():
-                        raise Cancelled("Cancelled")
-                    stop.wait(1)
-            if installed_models(url) is None and (path := find_ollama()):
-                start_ollama(path)
-            wait_for_server(url, stop, 120, progress, "Waiting for Ollama to start…")
+            install_windows(url, stop, progress, "Installing Ollama")
         else:
             (open_page or (lambda: webbrowser.open(DOWNLOAD_PAGE)))()
             wait_for_server(url, stop, 30 * 60, progress,
                             "Install Ollama from the page that opened. This continues by itself once it's running…")
         models = installed_models(url) or []
+
+    if model.startswith(NEW_FAMILY):
+        version = ollama_version(url)
+        if version is not None and version < MIN_OLLAMA:
+            need = ".".join(map(str, MIN_OLLAMA))
+            have = ".".join(map(str, version))
+            if not is_local_url(url):
+                raise SetupError(f"The Ollama at {url} is version {have}; this model needs {need} or newer. "
+                                 "Update Ollama on that computer first.")
+            if sys.platform != "win32":
+                (open_page or (lambda: webbrowser.open(DOWNLOAD_PAGE)))()
+                raise SetupError(f"Your Ollama is version {have}; the new model needs {need} or newer. "
+                                 "Install the latest Ollama from the page that opened, then press Retry.")
+            install_windows(url, stop, progress, f"Updating Ollama ({have} → latest)")
+            models = installed_models(url) or []
+            version = ollama_version(url)
+            if version is not None and version < MIN_OLLAMA:
+                raise SetupError("Ollama is still too old after updating. Close Ollama from the "
+                                 "taskbar tray and press Retry.")
 
     if any(m == model or m == f"{model}:latest" for m in models):
         return model

@@ -12,7 +12,7 @@ def main() -> None:
     parser.add_argument("--reader", choices=["local", "ocr", "claude"], default="local",
                         help="local: vision model on this PC via Ollama (default); "
                              "ocr: Tesseract; claude: send photos to Anthropic's API")
-    parser.add_argument("--model", help="model name, e.g. qwen2.5vl:7b (local) or claude-opus-5-5")
+    parser.add_argument("--model", help="model name, e.g. qwen3-vl:8b-instruct (local) or claude-opus-5-5")
     parser.add_argument("--ollama-url", default="http://localhost:11434",
                         help="where Ollama is running (default: this PC)")
     parser.add_argument("--data", type=Path, default=Path.home() / ".mtg_scanner",

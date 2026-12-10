@@ -258,8 +258,13 @@ class App:
             (T.BUSY if "cloud" in reader_name else T.OK)
         self.reader_dot.configure(text_color=dot)
         self.reader_label.configure(text=reader_name)
-        # offer the one-click setup whenever the local AI isn't what is reading cards
-        if self.reader_pref == "local" and not isinstance(self.reader, OllamaReader):
+        # offer the one-click setup whenever the local AI isn't what is reading cards,
+        # and the upgrade while an older model (e.g. qwen2.5vl) is doing the reading
+        local = isinstance(self.reader, OllamaReader)
+        older = (local and self.reader.is_local and not self.model_arg
+                 and not self.reader.model.startswith("qwen3-vl"))
+        if self.reader_pref == "local" and (not local or older):
+            self.ai_button.configure(text="⬆  Get the newer AI" if older else "⬇  Set up local AI")
             self.ai_button.pack(side="right", padx=(0, 10), after=self._pill)
         else:
             self.ai_button.pack_forget()
@@ -1146,7 +1151,7 @@ class App:
             elif "ConnectionError" in msg or "Connection refused" in msg:
                 msg = "Can't reach the AI model. Is Ollama still running?"
             elif "Timeout" in msg:
-                msg = "The AI model took too long. A smaller model (e.g. qwen2.5vl:3b) is faster."
+                msg = "The AI model took too long. The Faster model in Set up local AI (qwen3-vl:4b) is quicker."
             self.results.put(("error", msg))
 
     def _drain_results(self) -> None:

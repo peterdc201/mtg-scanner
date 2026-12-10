@@ -65,16 +65,20 @@ On Windows, Ollama normally also starts by itself when you log in. If you only w
 **By hand**, if you prefer:
 
 1. Install Ollama from https://ollama.com (Windows, Mac and Linux). It runs in the background.
-2. Download a vision model (about 6 GB, one time only):
+2. Download the vision model (about 6 GB, one time only). It needs Ollama 0.12.7 or newer:
    ```bash
-   ollama pull qwen2.5vl:7b
+   ollama pull qwen3-vl:8b-instruct
    ```
 
 How fast it is depends on your PC:
 - **With a graphics card** (NVIDIA with 8 GB+ memory, or an Apple Silicon Mac): about 1–3 seconds per card.
-- **CPU only:** about 10–40 seconds per card. Use the smaller model: pick **Lighter / older PCs** in the setup window, or run `ollama pull qwen2.5vl:3b`.
+- **CPU only:** about 10–40 seconds per card. Use the smaller model: pick **Faster · lighter PCs** in the setup window, or run `ollama pull qwen3-vl:4b-instruct`.
 
-Other vision models also work, for example `gemma3`, `llama3.2-vision` or `minicpm-v`. The app uses the first one it finds installed, or the one you name with `--model`.
+**The AI model:** the scanner uses **Qwen3-VL**, a free, open model (Apache 2.0 licence) from Alibaba's Qwen team that is especially good at reading text in pictures: card names, set codes, collector numbers and foreign-language cards. It runs entirely on your PC through Ollama.
+
+**Upgrading from the older model:** if you set up the local AI before, the header shows **⬆ Get the newer AI**. Press it to download Qwen3-VL. If your Ollama is too old for it, the setup updates Ollama first (Windows) or opens the download page (Mac/Linux). Afterwards it offers to delete the old model (qwen2.5vl) to free its disk space.
+
+Other vision models also work, for example `qwen2.5vl`, `gemma3`, `llama3.2-vision` or `minicpm-v`. The app uses the first one it finds installed, or the one you name with `--model`.
 
 ### Optional: offline OCR
 
@@ -94,7 +98,7 @@ Options:
 - `--reader local`: the default. Uses the vision model on this PC through Ollama. If Ollama isn't available, the app falls back to OCR. It never falls back to the cloud.
 - `--reader ocr`: Tesseract OCR only. Lightest option, but it reads only the card name.
 - `--reader claude`: sends photos to Anthropic's API. Often more accurate on hard-to-read cards, but needs `pip install anthropic` and an account (`ant auth login` or `ANTHROPIC_API_KEY`). If you also use Claude Code and it warns that its `/login` is expiring, run `/login` first, or Claude Code may switch to this Console sign-in without asking and bill your conversations to it.
-- `--model NAME`: which model to use, e.g. `qwen2.5vl:3b`.
+- `--model NAME`: which model to use, e.g. `qwen3-vl:4b-instruct`.
 - `--ollama-url URL`: Ollama on another computer on your network, e.g. `http://192.168.1.20:11434`.
 - `--data PATH`: where the database and image cache are stored. The default is `~/.mtg_scanner`.
 
@@ -111,7 +115,7 @@ You can turn the scanner into a single program file that starts with a double-cl
 Notes:
 - Windows may show "Windows protected your PC" the first time, because the program isn't code-signed. Click **More info → Run anyway**.
 - Ollama is a separate program. Press **Set up local AI** in the app to install it.
-- Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen2.5vl:3b`.
+- Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen3-vl:4b-instruct`.
 - Your collection is kept in your user folder (`.mtg_scanner`), not next to the .exe, so rebuilding or moving the program never touches your cards.
 
 ### Settings
@@ -264,7 +268,7 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 ### Faster scanning
 - **Download the picture index** (*Picture matching* on the Scan tab, once). Cards it recognises by their picture don't need the AI at all, which takes a fraction of a second instead of several.
 - The local AI stays loaded for 30 minutes after a scan, and it starts loading as soon as the app opens. So only the very first card after a long break waits for it.
-- On a PC without a strong graphics card, the **Faster** model in *Set up local AI* (qwen2.5vl 3B) reads cards about twice as fast as the default, a little less accurately.
+- On a PC without a strong graphics card, the **Faster** model in *Set up local AI* (Qwen3-VL 4B) reads cards about twice as fast as the default, a little less accurately.
 
 ### Tips for good scans
 - Use a plain background. A mid-grey or coloured playmat is best: on a black playmat, black-bordered cards blend in.

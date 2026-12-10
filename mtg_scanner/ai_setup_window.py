@@ -5,6 +5,7 @@ import queue
 import sys
 import threading
 import tkinter as tk
+from tkinter import messagebox
 
 import customtkinter as ctk
 
@@ -30,7 +31,11 @@ class AISetupWindow:
 
         T.title(body, "Set up local AI", 18).pack(anchor="w")
         installed = setup_ai.installed_models(app.ollama_url) is not None or setup_ai.find_ollama()
-        if installed:
+        have = setup_ai.installed_models(app.ollama_url) or []
+        if setup_ai.old_models(have):
+            steps = ("This downloads Qwen3-VL, the newer card-reading AI: it reads names, set codes and "
+                     "foreign cards more reliably. Ollama is updated first if it's too old for it.")
+        elif installed:
             steps = "Ollama is already installed. This downloads the card-reading model into it."
         elif sys.platform == "win32":
             steps = ("This downloads Ollama from ollama.com, checks it is signed by Ollama, and opens its "
@@ -126,6 +131,7 @@ class AISetupWindow:
                     self.app.reload_reader(msg)
                     self.cancel_btn.configure(text="Close")
                     self.start_btn.pack_forget()
+                    self.win.after(300, self._offer_cleanup)
                 else:
                     if kind == "cancelled" and not self.win.winfo_exists():
                         return
@@ -135,6 +141,26 @@ class AISetupWindow:
         except tk.TclError:   # window closed
             return
         self.win.after(150, self._drain)
+
+    def _offer_cleanup(self) -> None:
+        """After switching to the new model, offer to delete the old one to free its disk space."""
+        url = self.app.ollama_url
+        if not setup_ai.is_local_url(url):
+            return
+        old = setup_ai.old_models(setup_ai.installed_models(url) or [])
+        if not old:
+            return
+        names = ", ".join(old)
+        if not messagebox.askyesno("Remove the old AI model?",
+                                   f"The new model is ready. The old one ({names}) isn't needed any more.\n\n"
+                                   "Remove it to free about 3 to 6 GB of disk space?", parent=self.win):
+            return
+        try:
+            for name in old:
+                setup_ai.delete_model(url, name)
+            self.status.configure(text=self.status.cget("text") + f"\nRemoved {names}.")
+        except Exception as e:
+            self.status.configure(text=f"Couldn't remove {names}: {e}", text_color=T.ERROR)
 
     def _finish(self, ok: bool, msg: str) -> None:
         self.bar.stop()

@@ -1,4 +1,8 @@
-"""Update the app from its GitHub repository: check, download, rebuild the program, swap it in.
+"""Update the app from its GitHub repository: check, download, swap the new version in.
+
+The packaged Windows program downloads the ready-made program GitHub built and tested (a
+"release", see .github/workflows/build.yml) and checks its fingerprint. Only when there's no
+such release does it fall back to downloading the code and building the program itself.
 
 The repository is private, so every request carries a read-only GitHub key that the user
 pastes in once. The key is kept in the data folder (encrypted with Windows' own per-user
@@ -7,6 +11,7 @@ protection on Windows) and is only ever sent to api.github.com.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -29,6 +34,8 @@ APP_NAME = "MTG Card Scanner"
 MAX_ZIP_BYTES = 60 * 1024 * 1024
 MAX_UNPACKED_BYTES = 200 * 1024 * 1024
 TIMEOUT = 20
+PROGRAM_ASSET = "MTG-Card-Scanner.exe"            # the file each GitHub release carries
+MAX_PROGRAM_BYTES = 800 * 1024 * 1024
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _KEY = re.compile(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,250}")
@@ -45,6 +52,8 @@ class Latest:
     sha: str
     message: str          # first line of the newest change
     date: str             # ISO date of the newest change
+    program_asset: int = 0     # GitHub's id for the ready-made program, when there is one
+    checksum_asset: int = 0    # ... and for its SHA-256 fingerprint
 
 
 # ------------------------------------------------------------------ version
@@ -127,15 +136,19 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
 
 
 # ---------------------------------------------------------------------- GitHub
-def _get(key: str, path: str, **kw) -> requests.Response:
+def _get(key: str, path: str, accept: str = "application/vnd.github+json", missing_ok: bool = False,
+         **kw) -> requests.Response | None:
     if not key:
         raise UpdateError("Add your GitHub key first.")
-    headers = {"Authorization": f"Bearer {key}", "Accept": "application/vnd.github+json",
+    headers = {"Authorization": f"Bearer {key}", "Accept": accept,
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mtg-scanner-updater"}
     try:
+        # (a file download is passed on to GitHub's file server, without the key: requests drops it)
         r = requests.get(API + path, headers=headers, timeout=TIMEOUT, **kw)
     except requests.RequestException:
         raise UpdateError("Couldn't reach GitHub. Check your internet connection.") from None
+    if r.status_code == 404 and missing_ok:
+        return None
     if r.status_code == 401:
         raise UpdateError("GitHub refused the key. It may have expired or been mistyped: add a new one.")
     if r.status_code in (403, 404):
@@ -148,7 +161,34 @@ def _get(key: str, path: str, **kw) -> requests.Response:
     return r
 
 
+def wants_program() -> bool:
+    """Ready-made programs are built for Windows only."""
+    return is_frozen() and sys.platform == "win32"
+
+
+def latest_release(key: str) -> Latest | None:
+    """The newest program GitHub built and tested, or None if there isn't one yet."""
+    r = _get(key, f"/repos/{REPO}/releases/latest", missing_ok=True)
+    if r is None:
+        return None
+    try:
+        data = r.json()
+        notes = dict(line.split(":", 1) for line in str(data.get("body") or "").splitlines() if ":" in line)
+        sha = notes.get("Commit", "").strip().lower()
+        assets = {a.get("name"): int(a.get("id")) for a in data.get("assets") or []}
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not _SHA.fullmatch(sha) or PROGRAM_ASSET not in assets or PROGRAM_ASSET + ".sha256" not in assets:
+        return None
+    return Latest(sha, notes.get("Change", "").strip()[:200], str(data.get("published_at") or "")[:10],
+                  assets[PROGRAM_ASSET], assets[PROGRAM_ASSET + ".sha256"])
+
+
 def latest(key: str) -> Latest:
+    if wants_program():
+        release = latest_release(key)
+        if release is not None:
+            return release
     data = _get(key, f"/repos/{REPO}/commits/{BRANCH}").json()
     sha = str(data.get("sha", "")).lower()
     if not _SHA.fullmatch(sha):
@@ -210,6 +250,54 @@ def download(key: str, sha: str, data_dir: Path, progress: Progress) -> Path:
         f'"""Which version of the code this is (filled in when it is packed or updated)."""\n'
         f'COMMIT = "{sha}"\n', encoding="utf-8")
     return dest
+
+
+def download_program(key: str, latest: Latest, data_dir: Path, progress: Progress) -> Path:
+    """Download the ready-made program and check its fingerprint. Returns the new program file."""
+    if not (latest.program_asset and latest.checksum_asset and _SHA.fullmatch(latest.sha)):
+        raise UpdateError("There's no ready-made program for this version.")
+    progress("Downloading the new version…", 0.0)
+    r = _get(key, f"/repos/{REPO}/releases/assets/{latest.checksum_asset}", accept="application/octet-stream")
+    expected = r.text.strip().split()[0].lower() if r.text.strip() else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise UpdateError("The new version's fingerprint is missing. Nothing was changed.")
+    work = update_dir(data_dir)
+    part = work / f"program-{latest.sha[:12]}.part"
+    r = _get(key, f"/repos/{REPO}/releases/assets/{latest.program_asset}", accept="application/octet-stream",
+             stream=True)
+    total = int(r.headers.get("content-length") or 0)
+    digest, got = hashlib.sha256(), 0
+    try:
+        with open(part, "wb") as f:
+            for chunk in r.iter_content(256 * 1024):
+                got += len(chunk)
+                if got > MAX_PROGRAM_BYTES:
+                    raise UpdateError("The download is far bigger than expected, so it was stopped.")
+                digest.update(chunk)
+                f.write(chunk)
+                if total:
+                    progress(f"Downloading the new version… {got / 1e6:.0f} of {total / 1e6:.0f} MB",
+                             min(got / total, 1.0) * 0.95)
+    except requests.RequestException:
+        part.unlink(missing_ok=True)
+        raise UpdateError("The download was interrupted. Check your internet connection and try again.") \
+            from None
+    except UpdateError:
+        part.unlink(missing_ok=True)
+        raise
+    if digest.hexdigest() != expected:
+        part.unlink(missing_ok=True)
+        raise UpdateError("The download doesn't match its fingerprint (it may have been damaged on the way). "
+                          "Nothing was changed: try again.")
+    with open(part, "rb") as f:
+        if f.read(2) != b"MZ":
+            part.unlink(missing_ok=True)
+            raise UpdateError("The download isn't a Windows program. Nothing was changed.")
+    program = part.with_suffix(".exe")
+    program.unlink(missing_ok=True)
+    part.replace(program)
+    progress("Ready to restart.", 1.0)
+    return program
 
 
 def _unpack(zip_path: Path, dest: Path) -> None:
@@ -390,3 +478,8 @@ def tidy(data_dir: Path) -> None:
         for d in work.iterdir():
             if d.is_dir() and d.name.startswith(("src-", "dist-")):
                 shutil.rmtree(d, ignore_errors=True)
+            elif d.is_file() and d.name.startswith("program-"):
+                try:
+                    d.unlink()
+                except OSError:
+                    pass  # nosec B110 - still in use; next start tries again

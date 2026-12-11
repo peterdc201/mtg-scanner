@@ -1,4 +1,7 @@
 # Run by MTG Card Scanner Setup.exe:
+# Normally it downloads the ready-made program that GitHub built and tested (the newest
+# "release" of the repository), checks its SHA-256 fingerprint, and puts it in <InstallDir>.
+# No Python is needed then. Only if there's no release yet does it set the app up from its code:
 # 1. downloads the newest version of the app from its GitHub repository into <InstallDir>\app
 #    (the repository is private: it uses the read-only GitHub key typed into Setup, or the one
 #    saved by an earlier install), and saves the key, encrypted, for the app's own updater;
@@ -8,7 +11,8 @@
 # Everything it does is written to <InstallDir>\install-log.txt as well as the Setup window.
 # If it fails, the reason goes in <InstallDir>\install-error.txt, which Setup shows.
 param([Parameter(Mandatory = $true)][string]$InstallDir,
-      [string]$KeyFile = '')      # a file holding the GitHub key typed into Setup (Setup deletes it afterwards)
+      [string]$KeyFile = '',      # a file holding the GitHub key typed into Setup (Setup deletes it afterwards)
+      [string]$Api = 'https://api.github.com')    # (only changed by the tests)
 
 # 'Continue': in Windows PowerShell 5 a program's warnings (pip prints some) would otherwise stop the script.
 # Steps that must not fail say -ErrorAction Stop themselves.
@@ -23,6 +27,8 @@ $Branch = 'main'
 $DataDir = Join-Path $HOME '.mtg_scanner'                    # where the app keeps its data (and the key)
 $SavedKey = Join-Path $DataDir 'github_key.dat'
 $OnWindows = -not ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows)
+$ProgramName = 'MTG Card Scanner.exe'
+$ProgramAsset = 'MTG-Card-Scanner.exe'
 $Log = Join-Path $InstallDir 'install-log.txt'
 $ErrorFile = Join-Path $InstallDir 'install-error.txt'
 
@@ -72,10 +78,10 @@ function Get-GitHub([string]$path, [string]$key, [string]$outFile = '') {
                   'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'mtg-scanner-setup' }
     try {
         if ($outFile) {
-            Invoke-WebRequest -Uri "https://api.github.com$path" -Headers $headers -OutFile $outFile -UseBasicParsing -ErrorAction Stop
+            Invoke-WebRequest -Uri "$Api$path" -Headers $headers -OutFile $outFile -UseBasicParsing -ErrorAction Stop
             return $null
         }
-        return Invoke-RestMethod -Uri "https://api.github.com$path" -Headers $headers -UseBasicParsing -ErrorAction Stop
+        return Invoke-RestMethod -Uri "$Api$path" -Headers $headers -UseBasicParsing -ErrorAction Stop
     } catch {
         $code = 0
         try { $code = [int]$_.Exception.Response.StatusCode } catch { }
@@ -85,6 +91,90 @@ function Get-GitHub([string]$path, [string]$key, [string]$outFile = '') {
         }
         throw "Couldn't reach GitHub ($($_.Exception.Message)). Check the internet connection and run Setup again."
     }
+}
+
+function Get-Asset([string]$id, [string]$key, [string]$outFile) {
+    # GitHub answers a release file request by sending us on to its file server. That server must
+    # not get the key (it refuses requests carrying two kinds of login), so follow it by hand.
+    $req = [Net.HttpWebRequest]::Create("$Api/repos/$Repo/releases/assets/$id")
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = 'mtg-scanner-setup'
+    $req.Accept = 'application/octet-stream'
+    $req.Headers.Add('Authorization', "Bearer $key")
+    $req.Headers.Add('X-GitHub-Api-Version', '2022-11-28')
+    try { $resp = $req.GetResponse() } catch {
+        throw "Couldn't download the app from GitHub ($($_.Exception.Message)). Check the internet connection and run Setup again."
+    }
+    try {
+        $code = [int]$resp.StatusCode
+        if ($code -ge 300 -and $code -lt 400) {
+            $next = $resp.Headers['Location']
+        } elseif ($code -eq 200) {
+            $out = [IO.File]::Create($outFile)
+            try { $resp.GetResponseStream().CopyTo($out) } finally { $out.Close() }
+            return
+        } else { throw "GitHub answered $code." }
+    } finally { $resp.Close() }
+    try {
+        Invoke-WebRequest -Uri $next -OutFile $outFile -UseBasicParsing -Headers @{ 'User-Agent' = 'mtg-scanner-setup' } -ErrorAction Stop
+    } catch {
+        throw "Couldn't download the app ($($_.Exception.Message)). Check the internet connection and run Setup again."
+    }
+}
+
+function Install-Program([string]$key) {
+    # The ready-made program from the newest GitHub release. Returns $false if there's none yet.
+    Say "Finding the newest version of the app on GitHub..."
+    $headers = @{ Authorization = "Bearer $key"; Accept = 'application/vnd.github+json';
+                  'X-GitHub-Api-Version' = '2022-11-28'; 'User-Agent' = 'mtg-scanner-setup' }
+    try {
+        $release = Invoke-RestMethod -Uri "$Api/repos/$Repo/releases/latest" -Headers $headers -UseBasicParsing -ErrorAction Stop
+    } catch {
+        $code = 0
+        try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+        if ($code -eq 404) { Say 'No ready-made program on GitHub yet: setting the app up from its code instead.'; return $false }
+        if ($code -eq 401) { throw 'GitHub refused the key. It may have expired or been mistyped: make a new one and run Setup again.' }
+        if ($code -eq 403) { throw "The key can't see $Repo. When you make it, choose that repository and give it Contents: Read-only." }
+        throw "Couldn't reach GitHub ($($_.Exception.Message)). Check the internet connection and run Setup again."
+    }
+    $program = $release.assets | Where-Object { $_.name -eq $ProgramAsset } | Select-Object -First 1
+    $checksum = $release.assets | Where-Object { $_.name -eq "$ProgramAsset.sha256" } | Select-Object -First 1
+    if (-not $program -or -not $checksum) { Say 'The newest release has no program in it: setting the app up from its code instead.'; return $false }
+    $commit = ''
+    foreach ($line in ([string]$release.body).Split("`n")) { if ($line -match '^Commit:\s*([0-9a-f]{40})') { $commit = $Matches[1] } }
+    $change = ''
+    foreach ($line in ([string]$release.body).Split("`n")) { if ($line -match '^Change:\s*(.+)$') { $change = $Matches[1].Trim() } }
+    Say "Downloading version $(if ($commit) { $commit.Substring(0, 7) } else { $release.tag_name }): $change"
+
+    $work = Join-Path $InstallDir 'download'
+    if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction Stop }
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    $sumFile = Join-Path $work 'program.sha256'
+    $newFile = Join-Path $work 'program.exe'
+    Get-Asset ([string]$checksum.id) $key $sumFile
+    $expected = (([IO.File]::ReadAllText($sumFile)).Trim() -split '\s+')[0].ToLower()
+    if ($expected -notmatch '^[0-9a-f]{64}$') { throw "The program's fingerprint is missing on GitHub. Nothing was installed." }
+    Say "Downloading the program (about $([math]::Round($program.size / 1MB)) MB)..."
+    Get-Asset ([string]$program.id) $key $newFile
+    $actual = (Get-FileHash -Path $newFile -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $expected) { throw "The download doesn't match its fingerprint (it may have been damaged on the way). Nothing was installed: run Setup again." }
+    $head = New-Object byte[] 2
+    $fs = [IO.File]::OpenRead($newFile); try { [void]$fs.Read($head, 0, 2) } finally { $fs.Close() }
+    if ([Text.Encoding]::ASCII.GetString($head) -ne 'MZ') { throw "The download isn't a Windows program. Nothing was installed." }
+    Say 'Download checked (its fingerprint matches the one GitHub made when it built it).'
+
+    $target = Join-Path $InstallDir $ProgramName
+    try { Copy-Item -Path $newFile -Destination $target -Force -ErrorAction Stop } catch {
+        throw 'Could not put the program in place. Close MTG Card Scanner if it is open, then run Setup again.'
+    }
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    # an earlier install that ran from the code: no longer needed (your collection lives elsewhere)
+    foreach ($old in 'app', 'env') {
+        $p = Join-Path $InstallDir $old
+        if (Test-Path $p) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Say 'Program installed.'
+    return $true
 }
 
 function Install-App([string]$key) {
@@ -174,11 +264,18 @@ try {
     if (-not $key) { $key = (Read-SavedKey).Trim() }
     if (-not $key) { throw 'Setup needs your GitHub key to download the app. Run Setup again and paste it in.' }
     if (-not (Test-Key $key)) { throw "That doesn't look like a GitHub key. It should start with github_pat_ or ghp_." }
-    Install-App $key
+    $ready = Install-Program $key
     if ($typed) {
         Save-Key $key
         Say 'GitHub key saved for the app''s updater (encrypted for this Windows user).'
     }
+    if ($ready) {
+        Say 'All done.'
+        exit 0
+    }
+    Install-App $key
+    $exe = Join-Path $InstallDir $ProgramName
+    if (Test-Path $exe) { Remove-Item $exe -Force -ErrorAction SilentlyContinue }   # set up from the code this time
 
     # 2. Python
     $python = Find-Python

@@ -125,12 +125,15 @@ class Updates:
     def update(self) -> None:
         if not self.latest or self.busy:
             return
-        key, sha, data_dir = self.key, self.latest.sha, self.data_dir
+        key, latest, sha, data_dir = self.key, self.latest, self.latest.sha, self.data_dir
 
         def progress(msg, frac):
             self.events.put(("progress", (msg, frac)))
 
         def job():
+            if latest.program_asset:        # GitHub already built and tested it: just download it
+                self.events.put(("built", updater.download_program(key, latest, data_dir, progress)))
+                return
             src = updater.download(key, sha, data_dir, progress)
             ready = updater.build(src, data_dir, progress) if updater.is_frozen() \
                 else updater.prepare_source(src, data_dir, progress)
@@ -325,7 +328,7 @@ class UpdateWindow:
 
         color = {FAILED: T.ERROR, CURRENT: T.OK, READY: T.OK}.get(u.state, T.TEXT)
         message = u.message
-        if u.state == AVAILABLE and updater.is_frozen():
+        if u.state == AVAILABLE and updater.is_frozen() and not (u.latest and u.latest.program_asset):
             message += " The app rebuilds itself: about 5 minutes the first time, quicker after. " \
                        "You can keep scanning meanwhile."
         self.status.configure(text=message, text_color=color)

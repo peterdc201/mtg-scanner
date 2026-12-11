@@ -1134,12 +1134,15 @@ class App:
 
     def _feed_bad(self, frame) -> bool:
         """A black picture, or exactly the same picture over and over (a stuck driver)."""
-        thumb = cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA)
-        if float(thumb.max()) < 12:           # all black
+        small = cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA)
+        if float(small.max()) < 12:           # all black
             return True
-        frozen = self._feed_thumb is not None and self._feed_thumb.shape == thumb.shape and \
-            not cv2.absdiff(thumb, self._feed_thumb).any()
-        self._feed_thumb = thumb
+        # Every few pixels as they are, not averaged: a working webcam's picture always flickers a
+        # little (sensor noise), even of a still scene; a stuck driver repeats it bit for bit.
+        sample = frame[::7, ::7].copy()
+        frozen = self._feed_thumb is not None and self._feed_thumb.shape == sample.shape and \
+            not cv2.absdiff(sample, self._feed_thumb).any()
+        self._feed_thumb = sample
         return frozen and self.camera.index != PHONE_INDEX   # a phone only sends new pictures
 
     def restart_camera(self, message: str | None = None) -> None:

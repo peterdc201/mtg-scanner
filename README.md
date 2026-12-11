@@ -19,16 +19,17 @@ Scan Magic: The Gathering cards with a webcam. An AI vision model **running on y
 Download **[`MTG Card Scanner Setup.exe`](downloads/MTG%20Card%20Scanner%20Setup.exe)** from the `downloads` folder (on GitHub, open it and click the download button), double-click it and click through. No administrator rights are needed, and it takes a few minutes with an internet connection. Setup is small: it fetches everything itself.
 
 1. **GitHub key.** The repository is private, so Setup asks for a read-only GitHub key (the same one the app's updater uses). Click *Make a key on GitHub*, choose *Only select repositories → mtg-scanner*, set *Contents* to *Read-only*, create it and paste it in. Setup saves it, encrypted for your Windows user, so the app can update itself too. Installing again later? Leave the box empty and the saved key is used.
-2. Setup **downloads the newest version of the app** from GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner\app`.
-3. It installs **Python 3.12** from python.org if Python 3.12 or newer isn't on the PC yet, after checking the download is signed by the Python Software Foundation. An older Python is left alone.
-4. It downloads the app's parts (OpenCV, NumPy, Pillow and more, about 100 MB) into the app's own Python environment, in the exact versions the app is tested with (or versions that fit, if those can't be installed).
-5. It adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*. Leave **Start MTG Card Scanner** ticked on the last page to open it straight away.
+2. Setup **downloads the ready-made program** (`MTG Card Scanner.exe`, about 100 MB) from the newest release on GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner`, and checks its SHA-256 fingerprint before installing it. No Python is needed.
+3. Only if there's no release on GitHub yet does it fall back to the old way: it downloads the app's code, installs **Python 3.12** from python.org if needed (after checking the download is signed by the Python Software Foundation), and the app's parts (about 100 MB) into the app's own Python environment.
+4. It adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*. Leave **Start MTG Card Scanner** ticked on the last page to open it straight away.
 
 Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, Setup says why, and the details are in `install-log.txt` in the app's folder (the key is never written there). Running Setup again repairs the install and brings the app up to date. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
 
-Updates then come through the app's **⟳** button and take seconds (see *Updating the app from GitHub*). An app installed by Setup doesn't need rebuilding to update, so no extra tools are needed.
+Updates then come through the app's **⟳** button (see *Updating the app from GitHub*). Nothing is rebuilt on your PC, so no extra tools are needed.
 
-Setup.exe only needs remaking when the installer itself changes (`installer/`): run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
+**Installed with an older Setup?** That version runs the app from its code with Python. It keeps updating that way and keeps working; to switch to the ready-made program, download the new Setup and run it once (your collection and key are kept).
+
+Every release on GitHub also carries the newest `MTG-Card-Scanner-Setup.exe`. To make Setup.exe yourself, run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
 
 ## Setup by hand (Windows, macOS or Linux)
 
@@ -142,10 +143,25 @@ On Windows the key is encrypted so that only your Windows account can read it, a
 
 **After that:** each time the app starts, it checks GitHub (turn this off in the same window). When there's a new version:
 - the **⟳** button turns into a purple **⬆**;
-- click it to see what's new, then **Update now**. Installed with Setup, the app just downloads the new code, which takes seconds. The .exe made with `build_windows.bat` rebuilds itself instead, using the Python you built it with: about 5 minutes the first time and a minute or two after. You can keep scanning while it works;
+- click it to see what's new, then **Update now**. The program (from Setup, or one you built with `build_windows.bat`) downloads the new ready-made program from GitHub, about 100 MB, and checks its SHA-256 fingerprint; a download that doesn't match is thrown away. An app run from its code with Python downloads the new code instead, which takes seconds. You can keep scanning while it works;
 - when the button shows **↻**, click **Restart now**. The new version takes the old one's place and starts.
 
-Your collection and settings aren't touched by updates. If a build fails, your current version keeps working, and the details are in `update\update-log.txt` in the `.mtg_scanner` folder. Windows may show "Windows protected your PC" again after an update, because every new build is a new unsigned program.
+Your collection and settings aren't touched by updates. If an update fails, your current version keeps working, and the details are in `update\update-log.txt` in the `.mtg_scanner` folder. Windows may show "Windows protected your PC" again after an update, because every new build is a new unsigned program.
+
+**Where the program comes from:** GitHub builds it. Each change sent to GitHub is first tested automatically on Windows and Linux (see *Tests*). Only when every test passes does GitHub build the Windows program, start it once to check it works, and publish it as a release with its fingerprint. A change that fails its tests never reaches the ⟳ button. The last 5 releases are kept on the repository's *Releases* page.
+
+## Tests
+
+The `tests` folder checks the app automatically: the collection and binders, CSV import, prices, the updater (against a fake GitHub, including bad downloads), the AI setup, the camera watchdog, starting up with a damaged collection, Setup's install script, and the app's window itself (starting, scanning a card, binders, recovering from errors and a black camera). They never use the internet, a real webcam or your collection.
+
+GitHub runs them on every change (the *Actions* tab shows the results). To run them yourself:
+
+```
+pip install -r requirements.txt pytest
+python -m pytest
+```
+
+On Linux without a screen, run `xvfb-run -a python -m pytest`. Tests that need PowerShell or a screen are skipped when there isn't one.
 
 ## Using it
 
@@ -301,7 +317,8 @@ mtg_scanner/
   csv_import.py  reads other apps' collection CSVs and matches the cards on Scryfall
   price_chart.py the price history graph in the Collection tab
   sounds.py      scan sounds (made on the fly, no sound files shipped)
-  updater.py     checks GitHub, downloads and rebuilds new versions
+  updater.py     checks GitHub, downloads new versions (ready-made program or code)
+  crashlog.py, backups.py           error.log, daily collection backups
   update_window.py  the ⟳ button and the App updates window
   settings_window.py  the ⚙ Settings window (colour, sounds, daily prices)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
@@ -315,6 +332,8 @@ run_scanner.py                      entry point for the standalone program
 constraints.txt                     exact versions of the parts the app is tested with
 installer/                          Windows Setup.exe: setup.nsi, install.ps1, build_installer.sh
 build_windows.bat, build.sh         build the standalone program with PyInstaller
+tests/                              automatic tests (python -m pytest)
+.github/workflows/build.yml         GitHub: runs the tests, then builds and publishes the program
 assets/icon.ico, icon.png           program icon
 ```
 

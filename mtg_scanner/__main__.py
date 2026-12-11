@@ -35,6 +35,35 @@ def check_collection(data_dir: Path, root) -> bool:
     return False
 
 
+def self_test(report: Path) -> int:
+    """Used by the GitHub build: check the packaged program has everything it needs, then quit."""
+    import tempfile
+    import traceback
+    try:
+        import cv2
+        import numpy
+
+        from . import camera, csv_import, gui, identify, prices, recognize, scryfall, updater
+        assert all((csv_import, gui, identify, prices, recognize, scryfall, updater))   # all loaded
+        from .collection import Collection
+        with tempfile.TemporaryDirectory() as tmp:
+            col = Collection(Path(tmp) / "collection.db")
+            col.add({"id": "a", "name": "Test", "set": "tst", "collector_number": "1", "prices": {"usd": "1"}})
+            assert col.totals()[1] == 1
+            backups.daily(col.db, Path(tmp), col.lock)
+            col.db.close()
+        assert camera.find_card(numpy.zeros((480, 640, 3), numpy.uint8)) is None
+        root = ctk.CTk()
+        window_icon.apply(root, Path(tempfile.gettempdir()))
+        root.update()
+        root.destroy()
+        report.write_text(f"ok opencv {cv2.__version__} numpy {numpy.__version__}\n", encoding="utf-8")
+        return 0
+    except Exception:
+        report.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Scan Magic cards with a webcam.")
     parser.add_argument("--camera", type=int, default=None,
@@ -47,7 +76,10 @@ def main() -> None:
                         help="where Ollama is running (default: this PC)")
     parser.add_argument("--data", type=Path, default=Path.home() / ".mtg_scanner",
                         help="folder for the collection database and image cache")
+    parser.add_argument("--self-test", type=Path, metavar="REPORT", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.self_test:
+        sys.exit(self_test(args.self_test))
     args.data.mkdir(parents=True, exist_ok=True)
 
     ctk.set_appearance_mode("dark")

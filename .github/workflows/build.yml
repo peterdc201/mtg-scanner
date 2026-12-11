@@ -1,0 +1,130 @@
+# Every change pushed to GitHub is tested on Linux and Windows. When a change to main passes,
+# GitHub builds the Windows program, checks it starts, and publishes it as a release with its
+# SHA-256 fingerprint. The app's updater and Setup download that release.
+name: Test and build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true          # a newer change replaces a build still running
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install the app's parts
+        run: python -m pip install -r requirements.txt -c constraints.txt pytest
+      - name: Run the tests (Linux, with a virtual screen)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb libgl1
+          xvfb-run -a python -m pytest -q
+      - name: Run the tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pytest -q
+
+  setup:
+    name: Build Setup
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q nsis
+          installer/build_installer.sh release/MTG-Card-Scanner-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: release/MTG-Card-Scanner-Setup.exe
+          retention-days: 1
+
+  build:
+    name: Build the Windows program
+    needs: [test, setup]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write               # to publish the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install the app's parts and PyInstaller
+        run: python -m pip install -r requirements.txt -c constraints.txt pyinstaller
+      - name: Stamp the version into the program
+        shell: bash
+        run: |
+          printf '"""Which version of the code this is (filled in when it is packed or updated)."""\nCOMMIT = "%s"\n' \
+            "$GITHUB_SHA" > mtg_scanner/build_info.py
+      - name: Build
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name "MTG Card Scanner" --icon assets\icon.ico
+          --collect-data customtkinter run_scanner.py
+      - name: Check the program starts
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'self-test.txt'
+          $p = Start-Process -FilePath 'dist\MTG Card Scanner.exe' -ArgumentList '--self-test', "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0) { throw "The program's self-test failed (exit code $($p.ExitCode))." }
+      - name: Name it and make its fingerprint
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item 'dist\MTG Card Scanner.exe' 'release\MTG-Card-Scanner.exe'
+          $hash = (Get-FileHash 'release\MTG-Card-Scanner.exe' -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path 'release\MTG-Card-Scanner.exe.sha256' -Value "$hash  MTG-Card-Scanner.exe" -Encoding ascii -NoNewline
+          Get-Item release\* | Format-Table Name, Length
+      - name: Fetch Setup
+        uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: release
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_SHA:0:12}"
+          {
+            echo "Commit: $GITHUB_SHA"
+            echo "Change: $(git log -1 --format=%s "$GITHUB_SHA")"
+            echo
+            echo "Built and tested by GitHub. The app's updater and Setup download MTG-Card-Scanner.exe from here."
+          } > notes.txt
+          gh release create "$tag" release/* --target "$GITHUB_SHA" \
+            --title "Version ${GITHUB_SHA:0:7} ($(date -u +%Y-%m-%d))" --notes-file notes.txt
+      - name: Keep only the last 5 releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

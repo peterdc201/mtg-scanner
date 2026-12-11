@@ -51,7 +51,7 @@ VIAddVersionKey "LegalCopyright" ""
 !define MUI_ICON "${SRC}\assets\icon.ico"
 !define MUI_UNICON "${SRC}\assets\icon.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APP} on this PC.$\r$\n$\r$\nSetup downloads the newest version of the app from GitHub, then what it needs: Python (only if Python 3.12 or newer isn't installed yet) and the app's parts, about 150 MB in all. It takes a few minutes and needs an internet connection.$\r$\n$\r$\nYour card collection is kept separately, so installing again or uninstalling never deletes it."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${APP} on this PC.$\r$\n$\r$\nSetup downloads the newest ready-made version of the app from GitHub, about 100 MB, and checks it before installing it. It needs an internet connection.$\r$\n$\r$\nYour card collection is kept separately, so installing again or uninstalling never deletes it."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
 !define MUI_FINISHPAGE_RUN_FUNCTION StartApp
@@ -133,7 +133,7 @@ Section "Install"
   FileWrite $2 $Key
   FileClose $2
 
-  DetailPrint "Downloading the app from GitHub, then setting up Python and the app's parts. This takes a few minutes..."
+  DetailPrint "Downloading the app from GitHub. This takes a minute or two..."
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\install.ps1" -InstallDir "$INSTDIR" -KeyFile "$PLUGINSDIR\key.txt"'
   Pop $0
   Delete "$PLUGINSDIR\key.txt"
@@ -149,10 +149,17 @@ Section "Install"
     Abort "Setup couldn't finish."
   ${EndIf}
 
-  ; shortcuts start the app with no console window, from its own folder
-  SetOutPath "$INSTDIR\app"
-  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\env\Scripts\pythonw.exe" '"$INSTDIR\app\run_scanner.py"' "$INSTDIR\icon.ico" 0
-  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\env\Scripts\pythonw.exe" '"$INSTDIR\app\run_scanner.py"' "$INSTDIR\icon.ico" 0
+  ${If} ${FileExists} "$INSTDIR\${APP}.exe"
+    ; the ready-made program GitHub built
+    SetOutPath "$INSTDIR"
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${APP}.exe" "" "$INSTDIR\${APP}.exe" 0
+    CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${APP}.exe" "" "$INSTDIR\${APP}.exe" 0
+  ${Else}
+    ; set up from the code: start it with no console window, from its own folder
+    SetOutPath "$INSTDIR\app"
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\env\Scripts\pythonw.exe" '"$INSTDIR\app\run_scanner.py"' "$INSTDIR\icon.ico" 0
+    CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\env\Scripts\pythonw.exe" '"$INSTDIR\app\run_scanner.py"' "$INSTDIR\icon.ico" 0
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\${APP}" "InstallDir" "$INSTDIR"
@@ -166,8 +173,13 @@ Section "Install"
 SectionEnd
 
 Function StartApp
-  SetOutPath "$INSTDIR\app"
-  Exec '"$INSTDIR\env\Scripts\pythonw.exe" "$INSTDIR\app\run_scanner.py"'
+  ${If} ${FileExists} "$INSTDIR\${APP}.exe"
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\${APP}.exe"'
+  ${Else}
+    SetOutPath "$INSTDIR\app"
+    Exec '"$INSTDIR\env\Scripts\pythonw.exe" "$INSTDIR\app\run_scanner.py"'
+  ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
@@ -179,6 +191,8 @@ Section "Uninstall"
   Delete "$INSTDIR\install-log.txt"
   Delete "$INSTDIR\install-error.txt"
   Delete "$INSTDIR\icon.ico"
+  Delete "$INSTDIR\${APP}.exe"
+  Delete "$INSTDIR\${APP}.old.exe"
   RMDir /r "$INSTDIR\download"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

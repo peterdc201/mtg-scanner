@@ -8,7 +8,7 @@ import pytest
 from conftest import DATA, pump
 
 from mtg_scanner import camera as C
-from mtg_scanner import crashlog, recognize, setup_ai
+from mtg_scanner import crashlog, recognize, setup_ai, updater
 from mtg_scanner import gui as G
 from mtg_scanner import identify as I
 from mtg_scanner import tab_collection as TC
@@ -172,3 +172,19 @@ def test_upgrade_offered_to_old_ai_model(app, monkeypatch):
     app.reader.model = I.DEFAULT_LOCAL_MODEL
     app._show_reader("Local AI · " + I.DEFAULT_LOCAL_MODEL)
     assert not app.ai_button.winfo_manager()
+
+
+def test_update_window_needs_no_key(app, server, monkeypatch):
+    new = "b" * 40
+    repo = f"/repos/{updater.REPO}"
+    gh = server({("GET", f"{repo}/commits/main"): lambda b, h: (200, {
+        "sha": new, "commit": {"message": "Faster scanning", "committer": {"date": "2026-12-11T10:00:00Z"}}})})
+    monkeypatch.setattr(updater, "API", gh.url)
+    monkeypatch.setattr(updater, "installed_commit", lambda: "a" * 40)
+    monkeypatch.setattr(updater, "changes_since", lambda old, new: ["Faster scanning"])
+    app.open_updates()
+    win = app._update_window
+    assert pump(app.root, 10, until=lambda: "Faster scanning" in win.changes.get("1.0", "end"))
+    assert win.main_btn.cget("state") == "normal"
+    assert not any("Authorization" in r[3] for r in gh.requests)
+    win.close()

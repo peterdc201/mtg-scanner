@@ -4,7 +4,6 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-import webbrowser
 from pathlib import Path
 
 import customtkinter as ctk
@@ -29,7 +28,7 @@ class Updates:
         self.listeners: list = []
         self.events: queue.Queue = queue.Queue()
         self.worker: threading.Thread | None = None
-        self.key = updater.load_key(self.data_dir)
+        updater.forget_old_key(self.data_dir)
         updater.tidy(self.data_dir)
         app.root.after(200, self._drain)
 
@@ -90,26 +89,16 @@ class Updates:
         self.worker.start()
 
     # ------------------------------------------------------------- actions
-    def set_key(self, key: str) -> None:
-        updater.save_key(self.data_dir, key)          # raises UpdateError for something that isn't a key
-        self.key = key.strip()
-
-    def forget_key(self) -> None:
-        updater.forget_key(self.data_dir)
-        self.key = ""
-        self.latest, self.changes = None, []
-        self._set(IDLE)
-
     def check(self, quiet: bool = False) -> None:
-        if not self.key or self.busy or self.state == READY:
+        if self.busy or self.state == READY:
             return
         if not quiet:
             self._set(CHECKING, "Checking GitHub…")
-        key, installed = self.key, updater.installed_commit()
+        installed = updater.installed_commit()
 
         def job():
-            latest = updater.latest(key)
-            changes = updater.changes_since(key, installed, latest.sha) if latest.sha != installed else []
+            latest = updater.latest()
+            changes = updater.changes_since(installed, latest.sha) if latest.sha != installed else []
             self.events.put(("checked", (latest, changes)))
 
         if quiet:   # the start-up check says nothing unless there's news
@@ -125,16 +114,16 @@ class Updates:
     def update(self) -> None:
         if not self.latest or self.busy:
             return
-        key, latest, sha, data_dir = self.key, self.latest, self.latest.sha, self.data_dir
+        latest, sha, data_dir = self.latest, self.latest.sha, self.data_dir
 
         def progress(msg, frac):
             self.events.put(("progress", (msg, frac)))
 
         def job():
             if latest.program_asset:        # GitHub already built and tested it: just download it
-                self.events.put(("built", updater.download_program(key, latest, data_dir, progress)))
+                self.events.put(("built", updater.download_program(latest, data_dir, progress)))
                 return
-            src = updater.download(key, sha, data_dir, progress)
+            src = updater.download(sha, data_dir, progress)
             ready = updater.build(src, data_dir, progress) if updater.is_frozen() \
                 else updater.prepare_source(src, data_dir, progress)
             self.events.put(("built", ready))
@@ -193,11 +182,6 @@ class UpdateWindow:
                                     wraplength=480)
         self.version.pack(fill="x", pady=(4, 14))
 
-        # --- the GitHub key
-        T.section(body, "GitHub key").pack(anchor="w")
-        self.key_box = ctk.CTkFrame(body, fg_color="transparent")
-        self.key_box.pack(fill="x", pady=(6, 14))
-
         # --- what's new + progress
         T.section(body, "What's new").pack(anchor="w")
         self.changes = ctk.CTkTextbox(body, height=130, width=480, fg_color=T.SURFACE, text_color=T.TEXT,
@@ -226,9 +210,8 @@ class UpdateWindow:
         self.u.listeners.append(self.refresh)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
-        self._build_key_box()
         self.refresh()
-        if self.u.key and self.u.state in (IDLE, FAILED):
+        if self.u.state in (IDLE, FAILED):
             self.u.check()
         win.after(50, self._place)
 
@@ -245,53 +228,6 @@ class UpdateWindow:
         if self.refresh in self.u.listeners:
             self.u.listeners.remove(self.refresh)
         self.win.destroy()
-
-    # ----------------------------------------------------------------- key
-    def _build_key_box(self) -> None:
-        for w in self.key_box.winfo_children():
-            w.destroy()
-        box = self.key_box
-        if self.u.key:
-            ctk.CTkLabel(box, text=f"✓  Saved (…{self.u.key[-4:]})", font=T.F(13), text_color=T.OK
-                         ).pack(side="left")
-            T.button(box, "Remove", self._remove_key, danger=True, width=90, height=30).pack(side="right")
-            T.button(box, "Change", self._change_key, width=90, height=30).pack(side="right", padx=8)
-            return
-        ctk.CTkLabel(box, text=f"Your app's code is in a private GitHub repository ({updater.REPO}), so the app "
-                               "needs a read-only key to download updates. You only do this once:\n"
-                               "1. Click Make a key and sign in to GitHub.\n"
-                               "2. Repository access: Only select repositories → mtg-scanner.\n"
-                               "3. Permissions: Contents → Read-only. Pick an expiry (up to a year).\n"
-                               "4. Generate the key, copy it and paste it here.",
-                     font=T.F(12), text_color=T.MUTED, justify="left", anchor="w", wraplength=480
-                     ).pack(fill="x", pady=(0, 8))
-        line = ctk.CTkFrame(box, fg_color="transparent")
-        line.pack(fill="x")
-        self.key_entry = T.entry(line, "github_pat_…", show="•", width=250)
-        self.key_entry.pack(side="left", fill="x", expand=True)
-        self.key_entry.bind("<Return>", lambda e: self._save_key())
-        T.button(line, "Save key", self._save_key, primary=True, width=90).pack(side="left", padx=(8, 0))
-        T.button(line, "Make a key", lambda: webbrowser.open(updater.NEW_KEY_URL), width=100
-                 ).pack(side="left", padx=(8, 0))
-
-    def _save_key(self) -> None:
-        try:
-            self.u.set_key(self.key_entry.get())
-        except updater.UpdateError as e:
-            self.status.configure(text=str(e), text_color=T.ERROR)
-            return
-        self._build_key_box()
-        self.u.check()
-
-    def _change_key(self) -> None:
-        self.u.key = ""
-        self._build_key_box()
-        self.refresh()
-        self.u.key = updater.load_key(self.u.data_dir)   # still saved until a new one replaces it
-
-    def _remove_key(self) -> None:
-        self.u.forget_key()
-        self._build_key_box()
 
     # -------------------------------------------------------------- display
     def _auto_changed(self) -> None:
@@ -317,8 +253,6 @@ class UpdateWindow:
             text = "Nothing new. You're up to date."
         elif lines:
             text = "\n".join(f"•  {line}" for line in lines)
-        elif not u.key:
-            text = "Add your GitHub key above to see what's new."
         else:
             text = ""
         self.changes.configure(state="normal")
@@ -337,5 +271,5 @@ class UpdateWindow:
         main_text = {READY: "Restart now", WORKING: "Updating…"}.get(u.state, "Update now")
         can_main = (u.state == AVAILABLE) or (u.state == READY) or (u.state == FAILED and u.latest is not None
                                                                      and u.latest.sha != installed)
-        self.main_btn.configure(text=main_text, state="normal" if can_main and u.key else "disabled")
-        self.check_btn.configure(state="disabled" if u.busy or not u.key or u.state == READY else "normal")
+        self.main_btn.configure(text=main_text, state="normal" if can_main else "disabled")
+        self.check_btn.configure(state="disabled" if u.busy or u.state == READY else "normal")

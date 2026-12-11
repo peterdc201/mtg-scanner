@@ -4,13 +4,11 @@ The packaged Windows program downloads the ready-made program GitHub built and t
 "release", see .github/workflows/build.yml) and checks its fingerprint. Only when there's no
 such release does it fall back to downloading the code and building the program itself.
 
-The repository is private, so every request carries a read-only GitHub key that the user
-pastes in once. The key is kept in the data folder (encrypted with Windows' own per-user
-protection on Windows) and is only ever sent to api.github.com.
+The repository is public, so no GitHub key or account is needed. (Older versions asked for a
+key while the repository was private; a key they saved is removed.)
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import os
 import re
@@ -29,7 +27,6 @@ from . import build_info
 REPO = "peterdc201/mtg-scanner"
 BRANCH = "main"
 API = "https://api.github.com"
-NEW_KEY_URL = "https://github.com/settings/personal-access-tokens/new"
 APP_NAME = "MTG Card Scanner"
 MAX_ZIP_BYTES = 60 * 1024 * 1024
 MAX_UNPACKED_BYTES = 200 * 1024 * 1024
@@ -38,7 +35,6 @@ PROGRAM_ASSET = "MTG-Card-Scanner.exe"            # the file each GitHub release
 MAX_PROGRAM_BYTES = 800 * 1024 * 1024
 
 _SHA = re.compile(r"[0-9a-f]{40}")
-_KEY = re.compile(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,250}")
 
 Progress = Callable[[str, float | None], None]     # (what's happening, 0..1 or None)
 
@@ -71,91 +67,30 @@ def source_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-# ---------------------------------------------------------------------- key
-def valid_key(key: str) -> bool:
-    return bool(_KEY.fullmatch(key.strip()))
-
-
-def _key_file(data_dir: Path) -> Path:
-    return Path(data_dir) / "github_key.dat"
-
-
-def save_key(data_dir: Path, key: str) -> None:
-    key = key.strip()
-    if not valid_key(key):
-        raise UpdateError("That doesn't look like a GitHub key. It should start with github_pat_ or ghp_.")
-    raw = key.encode()
-    data = b"plain:" + base64.b64encode(raw)
-    if sys.platform == "win32":
-        try:
-            data = b"dpapi:" + base64.b64encode(_dpapi(raw, protect=True))
-        except Exception:  # nosec B110 - keep it in the user's own folder unencrypted rather than lose it
-            pass
-    path = _key_file(data_dir)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    if sys.platform != "win32":
-        os.chmod(tmp, 0o600)                    # only this user can read it
-    tmp.replace(path)
-
-
-def load_key(data_dir: Path) -> str:
-    path = _key_file(data_dir)
+# --------------------------------------------------------------- old keys
+def forget_old_key(data_dir: Path) -> None:
+    """Remove the GitHub key older versions saved (needed while the repository was private)."""
     try:
-        kind, _, body = path.read_bytes().partition(b":")
-        raw = base64.b64decode(body)
-        key = (_dpapi(raw, protect=False) if kind == b"dpapi" else raw).decode()
-    except Exception:   # missing, damaged, or from another Windows user: ask for it again
-        return ""
-    return key if valid_key(key) else ""
-
-
-def forget_key(data_dir: Path) -> None:
-    _key_file(data_dir).unlink(missing_ok=True)
-
-
-def _dpapi(data: bytes, protect: bool) -> bytes:
-    """Encrypt/decrypt with Windows DPAPI: only this Windows user on this PC can decrypt it."""
-    import ctypes
-    from ctypes import wintypes
-
-    class Blob(ctypes.Structure):
-        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    buf = ctypes.create_string_buffer(data, len(data))
-    blob_in, blob_out = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
-    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    if not fn(ctypes.byref(blob_in), None, None, None, None, 0x01, ctypes.byref(blob_out)):
-        raise ValueError("Windows couldn't unlock the saved key")
-    try:
-        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
-    finally:
-        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+        (Path(data_dir) / "github_key.dat").unlink(missing_ok=True)
+    except OSError:
+        pass  # nosec B110 - only tidying
 
 
 # ---------------------------------------------------------------------- GitHub
-def _get(key: str, path: str, accept: str = "application/vnd.github+json", missing_ok: bool = False,
+def _get(path: str, accept: str = "application/vnd.github+json", missing_ok: bool = False,
          **kw) -> requests.Response | None:
-    if not key:
-        raise UpdateError("Add your GitHub key first.")
-    headers = {"Authorization": f"Bearer {key}", "Accept": accept,
-               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mtg-scanner-updater"}
+    headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mtg-scanner-updater"}
     try:
-        # (a file download is passed on to GitHub's file server, without the key: requests drops it)
         r = requests.get(API + path, headers=headers, timeout=TIMEOUT, **kw)
     except requests.RequestException:
         raise UpdateError("Couldn't reach GitHub. Check your internet connection.") from None
     if r.status_code == 404 and missing_ok:
         return None
-    if r.status_code == 401:
-        raise UpdateError("GitHub refused the key. It may have expired or been mistyped: add a new one.")
-    if r.status_code in (403, 404):
-        if r.headers.get("x-ratelimit-remaining") == "0":
-            raise UpdateError("GitHub says too many checks for now. Try again in an hour.")
-        raise UpdateError(f"The key can't see {REPO}. When you make it, choose that repository and "
-                          "give it Contents: Read-only.")
+    if r.status_code in (403, 429) and (r.headers.get("x-ratelimit-remaining") == "0" or r.status_code == 429):
+        raise UpdateError("GitHub says too many checks for now. Try again in an hour.")
+    if r.status_code in (401, 403, 404):
+        raise UpdateError(f"Couldn't find the app on GitHub ({REPO}). If the repository was made private "
+                          "again, updates can't be downloaded.")
     if r.status_code != 200:
         raise UpdateError(f"GitHub answered with an error ({r.status_code}). Try again later.")
     return r
@@ -166,9 +101,9 @@ def wants_program() -> bool:
     return is_frozen() and sys.platform == "win32"
 
 
-def latest_release(key: str) -> Latest | None:
+def latest_release() -> Latest | None:
     """The newest program GitHub built and tested, or None if there isn't one yet."""
-    r = _get(key, f"/repos/{REPO}/releases/latest", missing_ok=True)
+    r = _get(f"/repos/{REPO}/releases/latest", missing_ok=True)
     if r is None:
         return None
     try:
@@ -184,12 +119,12 @@ def latest_release(key: str) -> Latest | None:
                   assets[PROGRAM_ASSET], assets[PROGRAM_ASSET + ".sha256"])
 
 
-def latest(key: str) -> Latest:
+def latest() -> Latest:
     if wants_program():
-        release = latest_release(key)
+        release = latest_release()
         if release is not None:
             return release
-    data = _get(key, f"/repos/{REPO}/commits/{BRANCH}").json()
+    data = _get(f"/repos/{REPO}/commits/{BRANCH}").json()
     sha = str(data.get("sha", "")).lower()
     if not _SHA.fullmatch(sha):
         raise UpdateError("GitHub sent something unexpected. Try again later.")
@@ -198,12 +133,12 @@ def latest(key: str) -> Latest:
                   str((commit.get("committer") or {}).get("date", ""))[:10])
 
 
-def changes_since(key: str, old: str, new: str) -> list[str]:
+def changes_since(old: str, new: str) -> list[str]:
     """Headlines of every change between the installed copy and the newest one (newest first)."""
     if not (_SHA.fullmatch(old) and _SHA.fullmatch(new)):
         return []
     try:
-        data = _get(key, f"/repos/{REPO}/compare/{old}...{new}").json()
+        data = _get(f"/repos/{REPO}/compare/{old}...{new}").json()
     except UpdateError:
         return []
     lines = [_first_line((c.get("commit") or {}).get("message")) for c in data.get("commits") or []]
@@ -221,14 +156,14 @@ def update_dir(data_dir: Path) -> Path:
     return d
 
 
-def download(key: str, sha: str, data_dir: Path, progress: Progress) -> Path:
+def download(sha: str, data_dir: Path, progress: Progress) -> Path:
     """Download that version's code and unpack it. Returns the folder with run_scanner.py in it."""
     if not _SHA.fullmatch(sha):
         raise UpdateError("Unknown version.")
     work = update_dir(data_dir)
     zip_path = work / f"{sha[:12]}.zip"
     progress("Downloading the new version…", 0.0)
-    r = _get(key, f"/repos/{REPO}/zipball/{sha}", stream=True)
+    r = _get(f"/repos/{REPO}/zipball/{sha}", stream=True)
     total = int(r.headers.get("content-length") or 0)
     got = 0
     with open(zip_path, "wb") as f:
@@ -252,18 +187,18 @@ def download(key: str, sha: str, data_dir: Path, progress: Progress) -> Path:
     return dest
 
 
-def download_program(key: str, latest: Latest, data_dir: Path, progress: Progress) -> Path:
+def download_program(latest: Latest, data_dir: Path, progress: Progress) -> Path:
     """Download the ready-made program and check its fingerprint. Returns the new program file."""
     if not (latest.program_asset and latest.checksum_asset and _SHA.fullmatch(latest.sha)):
         raise UpdateError("There's no ready-made program for this version.")
     progress("Downloading the new version…", 0.0)
-    r = _get(key, f"/repos/{REPO}/releases/assets/{latest.checksum_asset}", accept="application/octet-stream")
+    r = _get(f"/repos/{REPO}/releases/assets/{latest.checksum_asset}", accept="application/octet-stream")
     expected = r.text.strip().split()[0].lower() if r.text.strip() else ""
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise UpdateError("The new version's fingerprint is missing. Nothing was changed.")
     work = update_dir(data_dir)
     part = work / f"program-{latest.sha[:12]}.part"
-    r = _get(key, f"/repos/{REPO}/releases/assets/{latest.program_asset}", accept="application/octet-stream",
+    r = _get(f"/repos/{REPO}/releases/assets/{latest.program_asset}", accept="application/octet-stream",
              stream=True)
     total = int(r.headers.get("content-length") or 0)
     digest, got = hashlib.sha256(), 0

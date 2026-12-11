@@ -1,5 +1,5 @@
 """Setup's install script (installer/install.ps1) against a pretend GitHub: it installs the
-ready-made program, checks its fingerprint, and never sends the key to the file server."""
+ready-made program and checks its fingerprint, with no GitHub key."""
 import hashlib
 import os
 import shutil
@@ -8,7 +8,6 @@ import subprocess
 import pytest
 from conftest import ROOT
 
-KEY = "github_pat_" + "k" * 40
 PROGRAM = b"MZ" + os.urandom(20000)
 POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
 pytestmark = pytest.mark.skipif(not POWERSHELL, reason="needs PowerShell")
@@ -16,13 +15,15 @@ pytestmark = pytest.mark.skipif(not POWERSHELL, reason="needs PowerShell")
 
 @pytest.fixture
 def github(server):
-    state = {"checksum": hashlib.sha256(PROGRAM).hexdigest(), "release": True, "file_server_saw_key": False}
+    state = {"checksum": hashlib.sha256(PROGRAM).hexdigest(), "release": True, "sent_a_key": False}
     repo = "/repos/peterdc201/mtg-scanner"
 
-    def authed(fn):
+    def authed(fn):                          # (the repository is public: no key is sent)
         def handler(body, h):
-            if h.headers.get("Authorization") != f"Bearer {KEY}":
-                return 401, {"message": "Bad credentials"}
+            if h.headers.get("Authorization"):
+                state["sent_a_key"] = True
+            if state.get("private"):
+                return 404, {"message": "Not Found"}
             return fn(body, h)
         return handler
 
@@ -44,8 +45,7 @@ def github(server):
 
     def file_server(body, h):
         if h.headers.get("Authorization"):
-            state["file_server_saw_key"] = True
-            return 400, b"Only one auth mechanism allowed"
+            state["sent_a_key"] = True
         if h.path.startswith("/files/7"):
             return 200, PROGRAM
         return 200, f"{state['checksum']}  MTG-Card-Scanner.exe\n".encode()
@@ -59,16 +59,16 @@ def github(server):
     return state
 
 
-def run_setup(tmp_path, api, key=KEY):
+def run_setup(tmp_path, api):
     install = tmp_path / "Programs" / "MTG Card Scanner"
     install.mkdir(parents=True)
     (install / "app").mkdir()                      # left over from an install that ran from the code
-    key_file = tmp_path / "key.txt"
-    key_file.write_text(key)
+    (tmp_path / ".mtg_scanner").mkdir()
+    (tmp_path / ".mtg_scanner" / "github_key.dat").write_text("dpapi:old")   # from when it was private
     env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(ROOT / "installer" / "install.ps1"), "-InstallDir", str(install),
-                        "-KeyFile", str(key_file), "-Api", api],
+                        "-Api", api],
                        capture_output=True, text=True, timeout=120, env=env)
     return r, install
 
@@ -78,9 +78,8 @@ def test_installs_the_ready_made_program(github, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert (install / "MTG Card Scanner.exe").read_bytes() == PROGRAM
     assert not (install / "app").exists() and not (install / "download").exists()
-    assert not github["file_server_saw_key"]
-    assert (tmp_path / ".mtg_scanner" / "github_key.dat").exists()        # saved for the updater
-    assert KEY not in (install / "install-log.txt").read_text(encoding="utf-8")
+    assert not github["sent_a_key"]
+    assert not (tmp_path / ".mtg_scanner" / "github_key.dat").exists()    # the old key is removed
 
 
 def test_wrong_fingerprint_installs_nothing(github, tmp_path):
@@ -91,9 +90,10 @@ def test_wrong_fingerprint_installs_nothing(github, tmp_path):
     assert not (install / "MTG Card Scanner.exe").exists()
 
 
-def test_bad_key_explained(github, tmp_path):
-    r, install = run_setup(tmp_path, github["url"], key="github_pat_" + "z" * 40)
-    assert r.returncode == 1 and "refused the key" in (install / "install-error.txt").read_text()
+def test_private_repository_explained(github, tmp_path):
+    github["private"] = True
+    r, install = run_setup(tmp_path, github["url"])
+    assert r.returncode == 1 and "private" in (install / "install-error.txt").read_text()
 
 
 def test_no_release_falls_back_to_the_code(github, tmp_path):
@@ -101,3 +101,5 @@ def test_no_release_falls_back_to_the_code(github, tmp_path):
     r, install = run_setup(tmp_path, github["url"])
     log = (install / "install-log.txt").read_text(encoding="utf-8")
     assert "from its code instead" in log
+    # it really went on to the code (which this pretend GitHub doesn't have), rather than stopping there
+    assert r.returncode == 1 and not (install / "MTG Card Scanner.exe").exists()

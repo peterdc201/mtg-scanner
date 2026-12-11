@@ -1,8 +1,6 @@
-"""The updater: GitHub key, checking, downloading (code or ready-made program), swapping in."""
+"""The updater: checking (no GitHub key needed), downloading (code or ready-made program), swapping in."""
 import hashlib
 import io
-import os
-import stat
 import sys
 import zipfile
 
@@ -11,7 +9,6 @@ import pytest
 from mtg_scanner import updater
 
 OLD, NEW = "a" * 40, "b" * 40
-KEY = "github_pat_" + "x" * 40
 PROGRAM = b"MZ" + b"\x00" * 5000 + b"new program"
 
 
@@ -36,10 +33,11 @@ def zipball(evil=False):
 def github(server, monkeypatch):
     state = {"release": True, "checksum": hashlib.sha256(PROGRAM).hexdigest(), "evil": False, "program": PROGRAM}
 
-    def authed(fn):
+    def authed(fn):                          # (the repository is public: no key is sent)
         def handler(body, h):
-            if h.headers.get("Authorization") != f"Bearer {KEY}":
-                return 401, {"message": "Bad credentials"}
+            assert not h.headers.get("Authorization")
+            if state.get("private"):
+                return 404, {"message": "Not Found"}
             return fn(body, h)
         return handler
 
@@ -74,48 +72,39 @@ def github(server, monkeypatch):
     return state
 
 
-def test_key_storage(tmp_path):
-    assert updater.valid_key(KEY) and updater.valid_key("ghp_" + "A1" * 18)
-    assert not updater.valid_key("hello") and not updater.valid_key(KEY + " x")
-    with pytest.raises(updater.UpdateError):
-        updater.save_key(tmp_path, "nope")
-    updater.save_key(tmp_path, "  " + KEY + "\n")
-    assert updater.load_key(tmp_path) == KEY
-    assert KEY.encode() not in (tmp_path / "github_key.dat").read_bytes()
-    if sys.platform != "win32":
-        assert stat.S_IMODE(os.stat(tmp_path / "github_key.dat").st_mode) == 0o600
-    (tmp_path / "github_key.dat").write_bytes(b"garbage")
-    assert updater.load_key(tmp_path) == ""
-    updater.forget_key(tmp_path)
+def test_old_saved_key_is_removed(tmp_path):
+    (tmp_path / "github_key.dat").write_text("dpapi:abc")
+    updater.forget_old_key(tmp_path)
+    updater.forget_old_key(tmp_path)                          # fine when it's already gone
     assert not (tmp_path / "github_key.dat").exists()
 
 
 def test_check_for_news(github):
-    latest = updater.latest(KEY)
+    latest = updater.latest()
     assert (latest.sha, latest.message, latest.date) == (NEW, "Add export", "2026-12-09")
-    assert updater.changes_since(KEY, OLD, NEW) == ["Add export", "First change"]
-    assert updater.changes_since(KEY, "", NEW) == []
+    assert updater.changes_since(OLD, NEW) == ["Add export", "First change"]
+    assert updater.changes_since("", NEW) == []
 
 
-@pytest.mark.parametrize("key,word", [("github_pat_" + "y" * 40, "refused"), ("", "key")])
-def test_check_explains_problems(github, key, word):
-    with pytest.raises(updater.UpdateError, match=word):
-        updater.latest(key)
+def test_private_repository_explained(github):
+    github["private"] = True
+    with pytest.raises(updater.UpdateError, match="private"):
+        updater.latest()
 
 
 def test_offline_explained(monkeypatch):
     monkeypatch.setattr(updater, "API", "http://127.0.0.1:9")
     with pytest.raises(updater.UpdateError, match="internet"):
-        updater.latest(KEY)
+        updater.latest()
 
 
 def test_packaged_windows_program_uses_the_release(github, monkeypatch, tmp_path):
     monkeypatch.setattr(updater, "wants_program", lambda: True)
-    latest = updater.latest(KEY)
+    latest = updater.latest()
     assert latest.sha == NEW and latest.program_asset == 7 and latest.checksum_asset == 8
     assert latest.message == "Faster scanning: with a note" and latest.date == "2026-12-11"
     steps = []
-    program = updater.download_program(KEY, latest, tmp_path, lambda m, f: steps.append(f))
+    program = updater.download_program(latest, tmp_path, lambda m, f: steps.append(f))
     assert program.read_bytes() == PROGRAM and steps[-1] == 1.0
     assert not list((tmp_path / "update").glob("*.part"))
     updater.tidy(tmp_path)
@@ -126,7 +115,7 @@ def test_release_with_wrong_fingerprint_is_refused(github, monkeypatch, tmp_path
     monkeypatch.setattr(updater, "wants_program", lambda: True)
     github["checksum"] = "0" * 64
     with pytest.raises(updater.UpdateError, match="fingerprint"):
-        updater.download_program(KEY, updater.latest(KEY), tmp_path, lambda m, f: None)
+        updater.download_program(updater.latest(), tmp_path, lambda m, f: None)
     assert not list((tmp_path / "update").iterdir())          # nothing half-downloaded left behind
 
 
@@ -135,29 +124,29 @@ def test_release_that_isnt_a_program_is_refused(github, monkeypatch, tmp_path):
     github["program"] = b"<html>not a program</html>"
     github["checksum"] = hashlib.sha256(github["program"]).hexdigest()
     with pytest.raises(updater.UpdateError, match="Windows program"):
-        updater.download_program(KEY, updater.latest(KEY), tmp_path, lambda m, f: None)
+        updater.download_program(updater.latest(), tmp_path, lambda m, f: None)
 
 
 def test_no_release_yet_falls_back_to_the_code(github, monkeypatch):
     monkeypatch.setattr(updater, "wants_program", lambda: True)
     github["release"] = False
-    latest = updater.latest(KEY)
+    latest = updater.latest()
     assert latest.sha == NEW and latest.program_asset == 0
 
 
 def test_download_code_safely(github, tmp_path):
-    src = updater.download(KEY, NEW, tmp_path, lambda m, f: None)
+    src = updater.download(NEW, tmp_path, lambda m, f: None)
     assert (src / "run_scanner.py").read_text() == "print('new')\n"
     assert f'COMMIT = "{NEW}"' in (src / "mtg_scanner" / "build_info.py").read_text()
     github["evil"] = True
-    src = updater.download(KEY, NEW, tmp_path, lambda m, f: None)
+    src = updater.download(NEW, tmp_path, lambda m, f: None)
     assert not (tmp_path / "escape.txt").exists() and not (src / "link").exists()
     with pytest.raises(updater.UpdateError):
-        updater.download(KEY, "../../x", tmp_path, lambda m, f: None)
+        updater.download("../../x", tmp_path, lambda m, f: None)
 
 
 def test_install_from_code(github, tmp_path, monkeypatch):
-    src = updater.download(KEY, NEW, tmp_path, lambda m, f: None)
+    src = updater.download(NEW, tmp_path, lambda m, f: None)
     app = tmp_path / "app"
     (app / "mtg_scanner").mkdir(parents=True)
     (app / "mine.txt").write_text("keep")

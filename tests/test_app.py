@@ -84,8 +84,19 @@ def frames_shown(app, seconds):
     return len(shown)
 
 
+def frames_shown_until_first(app, seconds):
+    shown = []
+    real = app._set_image
+    app._set_image = lambda *a: (shown.append(1), real(*a))
+    pump(app.root, seconds, until=lambda: shown)
+    app._set_image = real
+    return bool(shown)
+
+
 def test_starts_and_shows_the_camera(app):
-    assert frames_shown(app, 1.5) > 10
+    # The very first frame can take a few seconds on Windows (OpenCV warms up), so wait for it.
+    assert frames_shown_until_first(app, 20)
+    assert frames_shown(app, 2) > 10
     assert app.collection.binders()[0]["name"] == "Main"
 
 

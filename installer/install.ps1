@@ -156,7 +156,11 @@ function Install-Program([string]$key) {
     if ($expected -notmatch '^[0-9a-f]{64}$') { throw "The program's fingerprint is missing on GitHub. Nothing was installed." }
     Say "Downloading the program (about $([math]::Round($program.size / 1MB)) MB)..."
     Get-Asset ([string]$program.id) $key $newFile
-    $actual = (Get-FileHash -Path $newFile -Algorithm SHA256).Hash.ToLower()
+    # (.NET directly: Get-FileHash is missing from some Windows PowerShell sessions)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($newFile)
+    try { $actual = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
+    finally { $stream.Dispose(); $sha.Dispose() }
     if ($actual -ne $expected) { throw "The download doesn't match its fingerprint (it may have been damaged on the way). Nothing was installed: run Setup again." }
     $head = New-Object byte[] 2
     $fs = [IO.File]::OpenRead($newFile); try { [void]$fs.Read($head, 0, 2) } finally { $fs.Close() }

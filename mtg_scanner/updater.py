@@ -290,9 +290,10 @@ def download_program(key: str, latest: Latest, data_dir: Path, progress: Progres
         raise UpdateError("The download doesn't match its fingerprint (it may have been damaged on the way). "
                           "Nothing was changed: try again.")
     with open(part, "rb") as f:
-        if f.read(2) != b"MZ":
-            part.unlink(missing_ok=True)
-            raise UpdateError("The download isn't a Windows program. Nothing was changed.")
+        is_program = f.read(2) == b"MZ"
+    if not is_program:                      # (closed first: Windows can't delete an open file)
+        part.unlink(missing_ok=True)
+        raise UpdateError("The download isn't a Windows program. Nothing was changed.")
     program = part.with_suffix(".exe")
     program.unlink(missing_ok=True)
     part.replace(program)

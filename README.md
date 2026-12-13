@@ -176,6 +176,8 @@ The app has three tabs: **Scan**, **Collection** and **Decks**.
 
 The camera only scans while the Scan tab is open, so cards on the table won't get scanned while you're building decks.
 
+**When a card can't be recognised**, the app says why, for example that the picture is too dark or blurry, or that the AI read "Lightnig Bolt" and Scryfall has no card called that, and what to try. It reads that card once and doesn't keep trying by itself, not even after the camera restarts or a foil's shine moves. Fix the light or the card's position and press **Space** (Scan now), use *Add by name…*, or lift it away and put down the next card.
+
 #### Using your phone as the camera
 A phone camera is usually much sharper than a webcam. It's free:
 

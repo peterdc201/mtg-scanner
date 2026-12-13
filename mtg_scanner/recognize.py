@@ -260,4 +260,51 @@ class Recognizer:
                                       collector_number=card.get("collector_number"), confidence="low",
                                       notes=f"Best guess by picture ({best.points} matching points): please check")
                 return self._foil(img, Result(card, reading, "picture", best.points), best)
-        raise NotRecognised("Couldn't recognise this card. Try more light, less glare, or hold it closer.")
+        raise NotRecognised(why_not(img, reader, reading, ai_card,
+                                    searched_pictures=bool(self.index is not None and self.index.count())))
+
+
+# ------------------------------------------------------------ why it failed
+DARK = 60          # average brightness (0-255) of the card below this: too dark to read
+BLURRY = 18        # detail (variance of the Laplacian at 250x350) below this: too blurry
+
+
+def picture_problems(img: np.ndarray) -> list[str]:
+    """What's wrong with a card picture that a person could fix: "dark", "blurry"."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    m = int(gray.shape[1] * 0.06)                      # leave out the border
+    gray = cv2.resize(gray[m:-m or None, m:-m or None], (250, 350), interpolation=cv2.INTER_AREA)
+    if gray.mean() < DARK:
+        return ["dark"]
+    return ["blurry"] if cv2.Laplacian(gray, cv2.CV_64F).var() < BLURRY else []
+
+
+def why_not(img, reader, reading, ai_card, searched_pictures: bool) -> str:
+    """Explain, in plain words, why a card wasn't recognised and what to try."""
+    reasons, problems = [], picture_problems(img)
+    if "dark" in problems:
+        reasons.append("the picture is too dark")
+    elif "blurry" in problems:
+        reasons.append("the picture is blurry")
+    misread = False
+    if reader is not None:
+        if reading is None or not (reading.name or (reading.set_code and reading.collector_number)):
+            reasons.append("the AI couldn't make out the card's name")
+            misread = True
+        elif not ai_card:
+            reasons.append(f"the AI read “{reading.name}”, but Scryfall has no card called that")
+            misread = True
+    if searched_pictures:
+        reasons.append("no picture in the picture index looks like it")
+    if not reasons:
+        reasons.append("nothing matched it")
+    if "dark" in problems:
+        tip = "Add more light, or turn on a lamp near the webcam."
+    elif "blurry" in problems:
+        tip = "Hold the card still and flat, about 20-30 cm from the webcam, or use Tune camera."
+    elif misread:
+        tip = "Make sure the card's name is in view and not hidden by glare: tilt it away from the lamp."
+    else:
+        tip = "Try more light, less glare, or hold it closer."
+    return f"Couldn't recognise this card: {', and '.join(reasons)}. {tip}"
+

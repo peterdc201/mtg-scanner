@@ -69,18 +69,23 @@ def installed_models(url: str) -> list[str] | None:
         return None
 
 
-def ollama_version(url: str) -> tuple[int, ...] | None:
-    """Ollama's version, e.g. (0, 12, 7), or None if it can't be read."""
-    try:
-        text = requests.get(f"{url.rstrip('/')}/api/version", timeout=3).json().get("version", "")
+def ollama_version(url: str, tries: int = 1) -> tuple[int, ...] | None:
+    """Ollama's version, e.g. (0, 12, 7), or None if it can't be read (asked up to `tries` times:
+    a busy PC can keep Ollama from answering at once)."""
+    for attempt in range(tries):
+        try:
+            text = requests.get(f"{url.rstrip('/')}/api/version", timeout=5).json().get("version", "")
+        except Exception:
+            if attempt + 1 < tries:
+                time.sleep(1)
+            continue
         parts = []
-        for piece in text.split("-")[0].split("."):
+        for piece in str(text).split("-")[0].split("."):
             if not piece.isdigit():
                 break
             parts.append(int(piece))
         return tuple(parts) or None
-    except Exception:
-        return None
+    return None
 
 
 def old_models(models: list[str]) -> list[str]:
@@ -317,7 +322,7 @@ def run_setup(url: str, model: str, size_gb: float, stop: threading.Event, progr
         models = installed_models(url) or []
 
     if model.startswith(NEW_FAMILY):
-        version = ollama_version(url)
+        version = ollama_version(url, tries=3)
         if version is not None and version < MIN_OLLAMA:
             need = ".".join(map(str, MIN_OLLAMA))
             have = ".".join(map(str, version))
@@ -330,7 +335,7 @@ def run_setup(url: str, model: str, size_gb: float, stop: threading.Event, progr
                                  "Install the latest Ollama from the page that opened, then press Retry.")
             install_windows(url, stop, progress, f"Updating Ollama ({have} → latest)")
             models = installed_models(url) or []
-            version = ollama_version(url)
+            version = ollama_version(url, tries=3)
             if version is not None and version < MIN_OLLAMA:
                 raise SetupError("Ollama is still too old after updating. Close Ollama from the "
                                  "taskbar tray and press Retry.")

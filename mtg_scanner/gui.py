@@ -40,13 +40,19 @@ from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
 PREVIEW_W = 520
 STABLE_FRAMES = 8        # card must be steady this many frames before auto-scan
 REMOVED_FRAMES = 10      # card must be gone this many frames before the next auto-scan
+LIFTED_FRAMES = 45       # gone this long (~1.5 s): really lifted away, not just glare or a flicker
 CAMERA_STALL = 2.5       # seconds of black / frozen / missing pictures before the camera is restarted
 PHONE_STALL = 8.0        # a phone over Wi-Fi gets longer: its own connection retries first
 MAX_AUTO_RESTARTS = 3    # automatic restarts in a row before it waits for the Restart button
 MIN_SHARPNESS = 15.0      # below this the card is probably moving
 SETTLED_FRAMES = 60       # held still this long (~2 s): scan even if the webcam is just soft
-SWAP_DISTANCE = 44        # picture fingerprints this far apart: a different card was slid on top
+SWAP_DISTANCE = 30        # picture fingerprints this far apart: maybe a different card was slid on top...
+SAME_CARD_POINTS = 50     # ...unless this many points still match (the same card's foil sheen moved, say)
+MAX_FAILS_IN_PLACE = 2    # failed reads in a row without the card being lifted: stop reading by itself
+SCAN_TIMEOUT = 360.0      # a read still going after this long has hung: give up on it (the AI allows 300 s)
+RESTART_GRACE = 10.0      # seconds after a camera restart in which the card under it isn't read again
 SWAP_CHECK_FRAMES = 6     # look for a swapped card every this many frames
+SWAP_CHECK_EVERY = 1.5    # ...and compare matching points at least this often (seconds)
 ONE_BY_ONE, KEEP_SCANNING = "One at a time", "Keep scanning"
 LIST_VIEW, RECENT_VIEW = "Scan list", "Recently added"
 TABS = ("Scan", "Collection", "Decks")
@@ -81,6 +87,13 @@ class App:
         self._scan_fp = None                       # fingerprint of the last scanned picture
         self._scan_time = 0.0
         self._swap_scan = False
+        self._swap_checking = False                # a "different card?" check is running
+        self._swap_checked = 0.0
+        self._last_scan: dict | None = None        # the last card read: its points, and whether it worked
+        self._restarted = 0.0                      # when the camera last restarted (monotonic time)
+        self._fails_in_place = 0                   # failed reads in a row since a card was lifted away
+        self._scan_started = 0.0
+        self._scan_id = 0                          # which read a result belongs to
         self._last_listed: tuple | None = None     # (card id, foil) last put in the scan list
         self.prices = Prices(self.settings.get("price_market", MARKETS[0].label),
                              self.settings.get("price_currency"), rates_file=Path(data_dir) / "exchange_rates.json")
@@ -881,6 +894,7 @@ class App:
                 note, self._restart_note = self._restart_note, None
                 self.set_status(note or "Phone connected. Point it down at the card from about 25 cm.",
                                 "busy" if note else "ok")
+                self._remind_failure()
             else:
                 self.set_status("Couldn't reach the phone. Is the camera app running, and are the phone "
                                 "and this PC on the same Wi-Fi? Check the address in Camera → Phone camera.",
@@ -893,6 +907,7 @@ class App:
             note, self._restart_note = self._restart_note, None
             self.set_status(note or "Hold a card under the camera on a dark, plain background.",
                             "busy" if note else "info")
+            self._remind_failure()
         else:
             self.set_status("That camera didn't start. It may be in use by another program.", "error")
 
@@ -1072,6 +1087,11 @@ class App:
 
     def _tick(self) -> None:
         self._drain_results()
+        if self.busy and time.monotonic() - self._scan_started > SCAN_TIMEOUT:
+            self._scan_id += 1                 # its answer, if it ever comes, is ignored
+            self.busy = False
+            self.set_status("Reading the card took far too long, so it was stopped. Is the AI still running? "
+                            "Press Scan now to try again.", "error")
         if self.tab.get() == "Scan":   # don't scan while you're building decks
             frame = self.camera.read() if self.camera.is_open() else None
             self._watch_feed(frame)
@@ -1156,6 +1176,7 @@ class App:
             self.tuner = None
         self._feed_ok = time.monotonic() + 5  # give the camera time to wake up
         self._restart_note = message
+        self._restarted = time.monotonic()    # the card under it isn't read again by itself
         self._feed_thumb = None
         if self.camera.index == PHONE_INDEX:
             url = getattr(self.camera, "url", None) or self.settings.get("camera_url")
@@ -1171,6 +1192,8 @@ class App:
             self.absent += 1
             if self.absent >= REMOVED_FRAMES:
                 self.waiting_for_removal = False
+            if self.absent >= LIFTED_FRAMES:
+                self._fails_in_place = 0
                 self._swap_scan = False
             return
         self.absent = 0
@@ -1184,25 +1207,74 @@ class App:
                 self.start_tuning(auto=True)
                 return
         if (self.waiting_for_removal and not self.busy and self._keep_scanning() and self._scan_fp
-                and self.stable >= STABLE_FRAMES and self.stable % SWAP_CHECK_FRAMES == 0
-                and time.time() - self._scan_time > 1.5):
-            # a different card slid on top of the last one, without lifting it away?
-            fp = fingerprint(warp_card(frame, self.last_corners.astype("float32")))
+                and not self._swap_checking and self._fails_in_place < MAX_FAILS_IN_PLACE
+                and self.stable >= STABLE_FRAMES
+                and self.stable % SWAP_CHECK_FRAMES == 0 and time.time() - self._scan_time > 1.5
+                and time.time() - self._swap_checked > 0.5):
+            # A different card slid on top of the last one, without lifting it away? A big change in
+            # the picture's fingerprint says look now; but two cards can have alike fingerprints, so
+            # matching points are checked every so often anyway.
+            crop = warp_card(frame, self.last_corners.astype("float32"))
+            fp = fingerprint(crop)
             d = bin(fp[0] ^ self._scan_fp[0]).count("1") + bin(fp[1] ^ self._scan_fp[1]).count("1")
-            if d > SWAP_DISTANCE:
-                self.waiting_for_removal = False
-                self._swap_scan = True
-                self.recent_crops.clear()
-                self.stable = 1
-                return
+            if d > SWAP_DISTANCE or time.time() - self._swap_checked > SWAP_CHECK_EVERY:
+                self._check_swap(crop, fp)
         if (self.auto_scan.get() and not self.busy and not self.waiting_for_removal
-                and self.stable >= STABLE_FRAMES and self._can_recognise()
+                and self._fails_in_place < MAX_FAILS_IN_PLACE and self.stable >= STABLE_FRAMES and self._can_recognise()
                 and (self.stable % 4 == 0 or self.stable >= SETTLED_FRAMES)):   # combining frames is slow
             crop = best_of(list(self.recent_crops)) if self.recent_crops else \
                 warp_card(frame, self.last_corners.astype("float32"))
             if sharpness(crop) >= MIN_SHARPNESS or self.stable >= SETTLED_FRAMES:
                 self.waiting_for_removal = True
-                self._start_scan(crop)
+                self._start_scan(crop, auto=True)
+
+    def _check_swap(self, crop, fp) -> None:
+        """The picture changed a lot: a different card, or the same one with its foil sheen moved
+        or the light changed? Matching points tell (in the background: it takes a moment)."""
+        last = self._last_scan
+        if last is None or last.get("points") is None:
+            self.results.put(("swap", (True, fp, None, None)))
+            return
+        self._swap_checking = True
+
+        def work():
+            feats, same = None, False
+            try:
+                points = self.recognizer.points
+                feats = points.features(crop)
+                same = points.inliers(feats, last["points"]) >= SAME_CARD_POINTS
+            except Exception:  # nosec B110 - can't tell: treat it as a different card
+                pass
+            self.results.put(("swap", (not same, fp, last, feats if same else None)))
+        threading.Thread(target=work, name="swap-check", daemon=True).start()
+
+    @staticmethod
+    def _still_failing(message: str) -> str:
+        head = "Couldn't recognise this card: "
+        text = "Still can't read this card: " + message[len(head):] if message.startswith(head) else \
+            "Still can't read this card. " + message
+        return text + " Then press Scan now to try again, or use Add by name."
+
+    def _remind_failure(self) -> None:
+        """The camera is back while the card it couldn't read is still there: say why again."""
+        last = self._last_scan
+        if last and not last["ok"] and self.waiting_for_removal:
+            self.set_status(self._still_failing(last["message"]), "error")
+
+    def _swap_found(self, different: bool, fp, last, feats) -> None:
+        self._swap_checking = False
+        if feats is not None and last is self._last_scan:
+            last["points"] = feats                  # the same card: follow how it looks now (sheen, light)
+        self._swap_checked = time.time()
+        if not (self.waiting_for_removal and not self.busy and self.last_corners is not None):
+            return                                  # the card was lifted away meanwhile
+        if different:
+            self.waiting_for_removal = False
+            self._swap_scan = True
+            self.recent_crops.clear()
+            self.stable = 1
+        else:
+            self._scan_fp = fp[:2]                  # the same card: compare with how it looks now
 
     def _can_recognise(self) -> bool:
         return self.reader is not None or self.visual_index.count() > 0
@@ -1221,34 +1293,74 @@ class App:
         else:
             img = self.last_frame  # no outline found: let the model look at the whole frame
         self.waiting_for_removal = True
-        self._start_scan(img)
+        self._fails_in_place = 0
+        self._start_scan(img, auto=False)
 
-    def _start_scan(self, img) -> None:
+    def _start_scan(self, img, auto: bool = False) -> None:
         self.busy = True
+        last = self._last_scan
+        # The card that was just read (or couldn't be) is seen again: the camera restarted, the
+        # outline flickered, or glare moved. Don't read it again by itself: only Scan now does.
+        just_restarted = time.monotonic() - self._restarted < RESTART_GRACE
+        # (a suspected swap gets a second opinion too, on a fresh picture, before the AI is asked)
+        skip_same = last if auto and last and (not last["ok"] or just_restarted or self._swap_scan) else None
         try:
             fp = fingerprint(img)
             self._scan_fp, self._scan_time = (fp[0], fp[1]), time.time()
         except Exception:
             self._scan_fp = None
-        self.set_status("Reading card…", "busy")
+        if skip_same is None:
+            self.set_status("Reading card…", "busy")   # (otherwise said once it's clear it's a new card)
         thumb = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
         thumb.thumbnail((30, 42))
         self._set_image(self.crop_label, "crop", T.rounded(thumb, 4, bg=T.SURFACE))
-        threading.Thread(target=self._scan_worker, args=(img,), daemon=True).start()
+        self._scan_id += 1
+        self._scan_started = time.monotonic()
+        try:
+            threading.Thread(target=self._scan_worker, args=(img, skip_same, self._scan_id), name="scan",
+                             daemon=True).start()
+        except Exception:                                # (e.g. the PC has run out of threads)
+            crashlog.write("scan", *sys.exc_info())
+            self.busy = False
+            self.set_status("Couldn't start reading the card. Press Scan now to try again.", "error")
 
-    def _scan_worker(self, img) -> None:
+    def _scan_worker(self, img, skip_same: dict | None, scan_id: int) -> None:
+        """Read the card in the background. Whatever happens, it reports back, so the scanner
+        is never left waiting for it."""
+        def post(kind, payload):
+            self.results.put((kind, payload, scan_id))
+        try:
+            self._read_card(img, skip_same, post)
+        except BaseException as e:                       # (anything the reader didn't expect)
+            crashlog.write("scan", *sys.exc_info())
+            post("error", (f"Reading the card failed ({type(e).__name__}). Press Scan now to try again.", None))
+
+    def _read_card(self, img, skip_same: dict | None, post) -> None:
+        try:
+            points = self.recognizer.points.features(img)
+        except Exception:
+            points = None
+        if skip_same and points is not None and skip_same.get("points") is not None:
+            try:
+                if self.recognizer.points.inliers(points, skip_same["points"]) >= SAME_CARD_POINTS:
+                    post("same", skip_same)
+                    return
+            except Exception:  # nosec B110 - can't tell: read it
+                pass
+        if skip_same is not None:
+            post("reading", None)
         try:
             result = self.recognizer.identify(img, self.reader)
             try:
                 self.scryfall.image_path(result.card)  # warm the image cache off the UI thread
             except Exception:  # nosec B110 - the picture loads later; the card was still found
                 pass
-            self.results.put(("card", (result.card, result.reading)))
+            post("card", (result.card, result.reading, points))
         except NotRecognised as e:
-            self.results.put(("error", str(e) + ("" if self.visual_index.count() else
-                                                 " Downloading the picture index helps with poor webcams.")))
+            post("error", (str(e) + ("" if self.visual_index.count() else
+                                    " Downloading the picture index helps with poor webcams."), points))
         except ScryfallError as e:
-            self.results.put(("error", str(e)))
+            post("error", (str(e), points))
         except Exception as e:  # network, model, parsing
             msg = f"{type(e).__name__}: {e}"
             if "authentication" in msg.lower() or "api_key" in msg.lower():
@@ -1258,20 +1370,42 @@ class App:
                 msg = "Can't reach the AI model. Is Ollama still running?"
             elif "Timeout" in msg:
                 msg = "The AI model took too long. The Faster model in Set up local AI (qwen3-vl:4b) is quicker."
-            self.results.put(("error", msg))
+            post("error", (msg, points))
 
     def _drain_results(self) -> None:
         try:
             while True:
-                kind, payload = self.results.get_nowait()
+                kind, payload, *scan_id = self.results.get_nowait()
+                if scan_id and scan_id[0] != self._scan_id:
+                    continue                       # a read that was given up on finished after all
+                if kind == "swap":                 # not a scan: the "different card?" check
+                    self._swap_found(*payload)
+                    continue
+                if kind == "reading":              # it's a new card after all: it's being read
+                    self.set_status("Reading card…", "busy")
+                    continue
                 self.busy = False
-                if kind == "error":
+                if kind == "same":                 # the card just read is back: not read again
+                    self._restarted = 0.0
+                    self.waiting_for_removal = True
                     self._swap_scan = False
-                    self.set_status(payload, "error")
+                    if not payload["ok"]:
+                        self.set_status(self._still_failing(payload["message"]), "error")
+                    continue
+                if kind == "error":
+                    message, points = payload
+                    self._last_scan = {"ok": False, "points": points, "message": message}
+                    self._fails_in_place += 1
+                    self._restarted = 0.0
+                    self._swap_scan = False
+                    self.set_status(message, "error")
                     self.sounds.play("error")
                     self.waiting_for_removal = True
                 else:
-                    card, reading = payload
+                    card, reading, points = payload
+                    self._last_scan = {"ok": True, "points": points, "message": ""}
+                    self._fails_in_place = 0
+                    self._restarted = 0.0
                     swap, self._swap_scan = self._swap_scan, False
                     if self._keep_scanning():
                         self._to_list(card, reading, swap)

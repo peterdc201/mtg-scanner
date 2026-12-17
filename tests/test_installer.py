@@ -68,7 +68,7 @@ def run_setup(tmp_path, api):
     env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(ROOT / "installer" / "install.ps1"), "-InstallDir", str(install),
-                        "-Api", api],
+                        "-Api", api, "-KeepOtherCopies"],   # (never the real copies on this PC)
                        capture_output=True, text=True, timeout=120, env=env)
     return r, install
 

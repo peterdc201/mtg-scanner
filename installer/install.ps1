@@ -9,7 +9,8 @@
 # Everything it does is written to <InstallDir>\install-log.txt as well as the Setup window.
 # If it fails, the reason goes in <InstallDir>\install-error.txt, which Setup shows.
 param([Parameter(Mandatory = $true)][string]$InstallDir,
-      [string]$Api = 'https://api.github.com')    # (only changed by the tests)
+      [string]$Api = 'https://api.github.com',    # (only changed by the tests)
+      [switch]$KeepOtherCopies)                   # (the tests: never touch the real copies on the PC)
 
 # 'Continue': in Windows PowerShell 5 a program's warnings (pip prints some) would otherwise stop the script.
 # Steps that must not fail say -ErrorAction Stop themselves.
@@ -87,6 +88,29 @@ function Get-Asset([string]$id, [string]$outFile) {
     }
 }
 
+function Close-Running {
+    # A copy of the app running from this folder would stop its program being replaced: close it.
+    # (Your collection is saved as you go, so nothing is lost.)
+    $mine = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith((Join-Path $InstallDir ''), [StringComparison]::OrdinalIgnoreCase) }
+    foreach ($p in $mine) {
+        Note "Closing the running copy of the app ($($p.ProcessName))..."
+        try { [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(5000)) { $p.Kill(); [void]$p.WaitForExit(5000) } } catch { }
+    }
+}
+
+function Remove-OtherCopies {
+    # Other installs of the app on this PC, and their shortcuts (see tidy_copies.ps1). Never stops Setup.
+    $script = Join-Path $PSScriptRoot 'tidy_copies.ps1'
+    if ($KeepOtherCopies -or $Api -ne 'https://api.github.com' -or -not (Test-Path $script)) { return }
+    Say 'Removing other copies of the app and their shortcuts, if there are any...'
+    try {
+        & $script -Keep $InstallDir 2>&1 | ForEach-Object { Say "  $_" }
+    } catch {
+        Say "  (skipped: $($_.Exception.Message))"
+    }
+}
+
 function Install-Program {
     # The ready-made program from the newest GitHub release. Returns $false if there's none yet.
     Note "Finding the newest version of the app on GitHub..."
@@ -133,6 +157,7 @@ function Install-Program {
     Note 'Download checked (its fingerprint matches the one GitHub made when it built it).'
 
     $target = Join-Path $InstallDir $ProgramName
+    Close-Running
     try { Copy-Item -Path $newFile -Destination $target -Force -ErrorAction Stop } catch {
         throw 'Could not put the program in place. Close MTG Card Scanner if it is open, then run Setup again.'
     }
@@ -230,9 +255,11 @@ try {
     if (Test-Path $OldKey) { Remove-Item $OldKey -Force -ErrorAction SilentlyContinue }   # no longer needed
     $ready = Install-Program
     if ($ready) {
+        Remove-OtherCopies
         Say 'All done.'
         exit 0
     }
+    Close-Running
     Install-App
     $exe = Join-Path $InstallDir $ProgramName
     if (Test-Path $exe) { Remove-Item $exe -Force -ErrorAction SilentlyContinue }   # set up from the code this time
@@ -290,6 +317,7 @@ try {
 
     & $envPython -c "import cv2, numpy, PIL, requests, customtkinter" 2>&1 | ForEach-Object { Say "$_" }
     if ($LASTEXITCODE -ne 0) { throw 'The parts were downloaded but the app cannot load them.' }
+    Remove-OtherCopies
     Say 'All done.'
     exit 0
 } catch {

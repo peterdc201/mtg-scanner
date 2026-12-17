@@ -4,6 +4,8 @@
 ; What it does on the user's PC (no administrator rights needed):
 ;   - runs install.ps1: downloads the ready-made program from the newest GitHub release and checks
 ;     its fingerprint (or, if there's no release yet, sets the app up from its code with Python)
+;   - closes the app if it's running from where it's installed, and removes other copies of the
+;     app and their shortcuts (tidy_copies.ps1; your collection is never touched)
 ;   - adds Desktop and Start menu shortcuts, an uninstaller in Windows' "Installed apps",
 ;     and offers to start the app
 
@@ -71,6 +73,7 @@ FunctionEnd
 Section "Install"
   SetOutPath "$INSTDIR"
   File "${SRC}\installer\install.ps1"
+  File "${SRC}\installer\tidy_copies.ps1"
   File "${SRC}\assets\icon.ico"
 
   DetailPrint "Downloading the app from GitHub. This takes a minute or two..."
@@ -127,6 +130,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\env"
   Delete "$INSTDIR\install.ps1"
+  Delete "$INSTDIR\tidy_copies.ps1"
   Delete "$INSTDIR\install-log.txt"
   Delete "$INSTDIR\install-error.txt"
   Delete "$INSTDIR\icon.ico"

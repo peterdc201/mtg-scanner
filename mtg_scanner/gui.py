@@ -17,7 +17,7 @@ import customtkinter as ctk
 import cv2
 from PIL import Image
 
-from . import backups, crashlog, setup_ai, window_icon
+from . import backups, copies, crashlog, setup_ai, updater, window_icon
 from . import theme as T
 from .camera import (MAX_ZOOM, PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, clamp_centre,
                      find_card, list_cameras, phone_url, sharpness, warp_card, zoom_view)
@@ -199,6 +199,7 @@ class App:
         if self.settings.get("update_check", True):
             self.root.after(4000, lambda: self.updates.check(quiet=True))
         self.root.after(8000, self.daily_prices)
+        self.root.after(10000, self._remove_other_copies)
         self._show_reader(reader_name)    # header order: [activity] [Set up local AI] [reader pill]
 
     # ------------------------------------------------------------- prices
@@ -1700,6 +1701,28 @@ class App:
         except tk.TclError:
             pass  # nosec B110 - it was closed; open a new one
         self._settings_window = SettingsWindow(self)
+
+    def _remove_other_copies(self) -> None:
+        """Once per version (so after each update): remove other copies of the app on this PC and their
+        shortcuts, as Setup does. Windows, Setup-installed copies only (see copies.py)."""
+        version = updater.installed_commit()
+        if not version or self.settings.get("tidied_for") == version or not copies.available():
+            return
+
+        def work():
+            done = copies.remove_others()
+            self.root.after(0, lambda: finished(done))
+
+        def finished(done):
+            self.settings["tidied_for"] = version
+            self._save_settings()
+            apps = sum(line.startswith("Removed old copy") for line in done)
+            links = sum(line.startswith("Removed shortcut") for line in done)
+            if apps or links:
+                parts = ([f"{apps} other {'copy' if apps == 1 else 'copies'} of the app"] if apps else []) + \
+                        ([f"{links} extra {'shortcut' if links == 1 else 'shortcuts'}"] if links else [])
+                self.set_status("Tidied up: removed " + " and ".join(parts) + ". Your collection is untouched.", "ok")
+        threading.Thread(target=work, name="tidy-copies", daemon=True).start()
 
     def set_daily_prices(self, on: bool) -> None:
         self.settings["daily_prices"] = bool(on)

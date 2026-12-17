@@ -85,7 +85,7 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed
           --name "MTG Card Scanner" --icon assets\icon.ico
-          --collect-data customtkinter run_scanner.py
+          --collect-data customtkinter --add-data "installer\tidy_copies.ps1;installer" run_scanner.py
       - name: Check the program starts
         shell: pwsh
         run: |

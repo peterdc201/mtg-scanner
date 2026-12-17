@@ -334,6 +334,7 @@ def build(src: Path, data_dir: Path, progress: Progress) -> Path:
         icon = src / "assets" / ("icon.ico" if sys.platform == "win32" else "icon.png")
         _run([str(venv_python), "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
               "--name", APP_NAME, "--icon", str(icon), "--collect-data", "customtkinter",
+              "--add-data", f"{src / 'installer' / 'tidy_copies.ps1'}{os.pathsep}installer",
               "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work / "build"),
               str(src / "run_scanner.py")], log, cwd=src)
     exe = dist / (APP_NAME + (".exe" if sys.platform == "win32" else ""))

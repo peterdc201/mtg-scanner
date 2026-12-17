@@ -23,10 +23,17 @@ No GitHub account or key is needed.
 1. Setup **downloads the ready-made program** (`MTG Card Scanner.exe`, about 100 MB) from the newest release on GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner`, and checks its SHA-256 fingerprint before installing it. No Python is needed.
 2. Only if there's no release on GitHub yet does it fall back to the old way: it downloads the app's code, installs **Python 3.12** from python.org if needed (after checking the download is signed by the Python Software Foundation), and the app's parts (about 100 MB) into the app's own Python environment.
 3. It adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*. Leave **Start MTG Card Scanner** ticked on the last page to open it straight away.
+4. It **removes other copies** of the app, so you end up with one (see *One copy of the app* below).
 
 Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, Setup says why, and the details are in `install-log.txt` in the app's folder. Running Setup again repairs the install and brings the app up to date. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
 
 Updates then come through the app's **⟳** button (see *Updating the app from GitHub*). Nothing is rebuilt on your PC, so no extra tools are needed.
+
+**One copy of the app.** If MTG Card Scanner is open, Setup closes it before replacing it. Then it removes other copies of the app on this PC, found by what they are rather than by their names:
+- **shortcuts** on the Desktop (OneDrive's Desktop too) and in the Start menu that start another copy of the app, a copy that no longer exists, or repeat another shortcut in the same place. One shortcut to the installed app stays in each place;
+- **other installs** of the app, for example from installing again into a different folder or an old install that ran from the code, along with their entries in *Installed apps*. A running copy is closed first.
+
+A folder is only removed when it's clearly an install of this app: it holds the app and is named *MTG Card Scanner…* or has the app's uninstaller in it. **Never touched:** your collection (`.mtg_scanner`), a program file lying loose in a folder like Downloads (only its shortcuts go), a program you built yourself in a `dist` folder, and anything else. Setup lists everything it removed. After an update through the **⬆** button, the new version does the same once, and says in the status bar what it removed.
 
 **Installed with an older Setup?** That version runs the app from its code with Python. It keeps updating that way and keeps working; to switch to the ready-made program, download the new Setup and run it once (your collection is kept).
 

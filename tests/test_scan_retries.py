@@ -30,11 +30,10 @@ def render(card, foil_t=None, gain=1.0, rng=None, glare=1.0):
     """A webcam's view of a card on a table: lens blur, sensor noise, exposure, and a foil's
     rainbow sheen and highlight sweeping across the card (never off its edges, like a real one)."""
     rng = rng if rng is not None else np.random.default_rng()
-    key = id(card)
-    if key not in _CARDS:
-        _CARDS.clear()
-        _CARDS[key] = cv2.resize(card, (CARD_W, CARD_H), interpolation=cv2.INTER_AREA).astype(np.float32)
-    c = _CARDS[key]
+    if _CARDS.get("card") is not card:       # (kept, not just its id: a freed picture's id gets reused)
+        _CARDS.update(card=card, big=cv2.resize(card, (CARD_W, CARD_H), interpolation=cv2.INTER_AREA)
+                      .astype(np.float32))
+    c = _CARDS["big"]
     if foil_t is not None:
         h, w = CARD_H // 4, CARD_W // 4                  # the sheen is smooth: work it out small
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32) * 4

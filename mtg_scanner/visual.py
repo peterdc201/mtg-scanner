@@ -60,6 +60,27 @@ def enhance(img: np.ndarray) -> np.ndarray:
     return cv2.addWeighted(img, 1.6, blur, -0.6, 0)                # unsharp mask
 
 
+def tone_table(brightness: float = 0, contrast: float = 100) -> np.ndarray | None:
+    """A look-up table that brightens (-100..100) and adds contrast (50..200 %) to a picture;
+    None when it would change nothing. Settings → Advanced → Picture."""
+    if not brightness and contrast == 100:
+        return None
+    x = np.arange(256, dtype=np.float32)
+    return np.clip((x - 128) * (contrast / 100) + 128 + brightness * 1.28, 0, 255).astype(np.uint8)
+
+
+def adjust(img: np.ndarray, table: np.ndarray | None) -> np.ndarray:
+    return img if table is None else cv2.LUT(img, table)
+
+
+def sharpen(img: np.ndarray, amount: float) -> np.ndarray:
+    """Unsharp mask, amount 0..100 (100: strong)."""
+    if amount <= 0:
+        return img
+    k = amount / 100 * 1.5
+    return cv2.addWeighted(img, 1 + k, cv2.GaussianBlur(img, (0, 0), 1.2), -k, 0)
+
+
 def _laplacian_var(img: np.ndarray) -> float:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())

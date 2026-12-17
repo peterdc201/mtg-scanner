@@ -35,7 +35,7 @@ from .tags import Tagger
 from .settings_window import SettingsWindow
 from .sounds import Sounds
 from .update_window import UpdateButton, Updates, UpdateWindow
-from .visual import IndexBuilder, VisualIndex, best_of, fingerprint
+from .visual import IndexBuilder, VisualIndex, adjust, best_of, fingerprint, sharpen, tone_table
 
 PREVIEW_W = 520
 STABLE_FRAMES = 8        # card must be steady this many frames before auto-scan
@@ -80,6 +80,8 @@ class App:
         self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
+        self._tone = None
+        self._picture_changed()           # Settings → Advanced → Picture
         T.set_accent(self.settings.get("accent", "Purple"))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
@@ -121,7 +123,8 @@ class App:
             self.camera = _NoCamera(PHONE_INDEX)
             self.root.after(400, lambda: self.select_phone(saved_phone))
         else:
-            self.camera = Camera(start_cam, self._tuning_for(camera_names().get(start_cam)))
+            name = camera_names().get(start_cam)
+            self.camera = Camera(start_cam, self._tuning_for(name), self._manual_for(name, start_cam))
         self._camera_choices: dict[str, int] = {}
         self.busy = False
         self.stable = 0
@@ -875,7 +878,8 @@ class App:
 
         def work():
             old.release()
-            cam = Camera(index, self._tuning_for(camera_names().get(index) or label))
+            name = camera_names().get(index) or label
+            cam = Camera(index, self._tuning_for(name), self._manual_for(name, index))
             self.root.after(0, lambda: self._camera_ready(cam, label))
 
         self.camera = _NoCamera(index)   # nothing is read while the switch happens
@@ -984,8 +988,94 @@ class App:
     def _tuning_for(self, name: str | None) -> dict | None:
         return (self.settings.get("camera_tuning") or {}).get(name or "")
 
+    # ------------------------------------------- advanced: webcam controls and picture
+    def _manual_for(self, name: str | None, index: int | None = None) -> dict | None:
+        """Webcam controls set by hand for this webcam (only while advanced settings are on)."""
+        if not self.settings.get("advanced"):
+            return None
+        saved = self.settings.get("camera_manual") or {}
+        return saved.get(name or "") or (saved.get(f"camera {index}") if index is not None else None)
+
+    def _picture(self) -> dict:
+        return (self.settings.get("picture") or {}) if self.settings.get("advanced") else {}
+
+    def _picture_changed(self) -> None:
+        pic = self._picture()
+        self._tone = tone_table(pic.get("brightness", 0), pic.get("contrast", 100))
+        self.recent_crops.clear()
+
+    def _warp(self, frame):
+        """The card, straightened, with the picture options from Settings → Advanced."""
+        pic = self._picture()
+        crop = warp_card(frame, self.last_corners.astype("float32"), upscale=bool(pic.get("upscale")))
+        return sharpen(crop, pic.get("sharpen", 0))
+
+    def set_advanced(self, on: bool) -> None:
+        """Advanced settings on: the hand-set webcam controls and picture options apply.
+        Off: everything goes back to how the app normally works."""
+        if on == bool(self.settings.get("advanced")):
+            return
+        manual = (self.settings.get("camera_manual") or {}).get(self._camera_key()) or {}
+        self.settings["advanced"] = bool(on)
+        self._save_settings()
+        if hasattr(self.camera, "set_control") and self.camera.is_open():
+            if on:
+                self.camera.apply_manual(manual)
+            else:
+                self._restore_controls(manual)
+        self._picture_changed()
+
+    def set_manual_control(self, key: str, value=None, auto=None):
+        """Change one webcam control now and keep it for this webcam. Returns what it took."""
+        cam = self.camera
+        if not hasattr(cam, "set_control") or not cam.is_open():
+            return None
+        manual = self.settings.setdefault("camera_manual", {}).setdefault(self._camera_key(), {})
+        originals = manual.setdefault("_original", {})
+        if key not in originals:               # so "Reset" can put the webcam back as it was
+            was, was_auto = cam.control(key)
+            originals[key] = was
+            if was_auto is not None:
+                originals[key + "_auto"] = was_auto
+        got = cam.set_control(key, value, auto)
+        if auto is not None:
+            manual[key + "_auto"] = bool(auto)
+        if value is not None:
+            manual[key] = value if got is None else got
+            if key + "_auto" in originals:
+                manual[key + "_auto"] = False
+        self._save_settings()
+        self.stable = 0
+        self.recent_crops.clear()
+        return got
+
+    def _restore_controls(self, manual: dict) -> None:
+        """Put back the values the webcam had before they were set by hand."""
+        originals = manual.get("_original") or {}
+        for key in {k[:-5] if k.endswith("_auto") else k for k in originals}:
+            if originals.get(key + "_auto"):
+                self.camera.set_control(key, auto=True)
+            elif originals.get(key) is not None:
+                self.camera.set_control(key, originals[key])
+
+    def reset_manual_controls(self) -> None:
+        """Put this webcam back the way it was before anything was set by hand."""
+        saved = self.settings.get("camera_manual") or {}
+        manual = saved.pop(self._camera_key(), None) or {}
+        self._save_settings()
+        if hasattr(self.camera, "set_control") and self.camera.is_open():
+            self._restore_controls(manual)
+        self.stable = 0
+
+    def set_picture(self, **changes) -> None:
+        self.settings.setdefault("picture", {}).update(changes)
+        self._save_settings()
+        self._picture_changed()
+
     def _needs_tuning(self) -> bool:
-        return (self.camera.is_open() and hasattr(self.camera, "cap")
+        manual = self._manual_for(self._camera_key(), self.camera.index) or {}
+        set_by_hand = any(manual.get(k) is not None for k in ("exposure", "focus"))
+        return (self.camera.is_open() and hasattr(self.camera, "cap") and not set_by_hand
                 and self._camera_key() not in (self.settings.get("camera_tuning") or {}))
 
     def start_tuning(self, auto: bool = False) -> None:
@@ -1000,7 +1090,7 @@ class App:
         self.set_status(("First scan with this camera: " if auto else "") + self.tuner.message, "busy")
 
     def _tune_step(self, frame) -> None:
-        crop = warp_card(frame, self.last_corners.astype("float32")) if self.last_corners is not None else None
+        crop = self._warp(frame) if self.last_corners is not None else None
         self.tuner.feed(crop)
         if not self.tuner.done:
             self.set_status(self.tuner.message, "busy")
@@ -1009,6 +1099,9 @@ class App:
         self.tune_btn.configure(state="normal")
         if not tuner.failed:
             self.settings.setdefault("camera_tuning", {})[self._camera_key()] = tuner.result
+            manual = (self.settings.get("camera_manual") or {}).get(self._camera_key())
+            for k in ("exposure", "exposure_auto", "focus", "focus_auto"):   # tuning replaces them
+                (manual or {}).pop(k, None)
             self._save_settings()
         self.set_status(tuner.summary, "error" if tuner.failed else "ok")
         self.stable = 0          # start the scan afresh with the new settings
@@ -1096,6 +1189,7 @@ class App:
             frame = self.camera.read() if self.camera.is_open() else None
             self._watch_feed(frame)
             if frame is not None:
+                frame = adjust(frame, self._tone)          # Settings → Advanced → Picture
                 self.last_frame = frame
                 h, w = frame.shape[:2]
                 scale = PREVIEW_W / w
@@ -1202,7 +1296,7 @@ class App:
             self.recent_crops.clear()
         if not self.busy and not self.waiting_for_removal:
             # keep the last few pictures of the card: they're combined into one cleaner picture
-            self.recent_crops.append(warp_card(frame, self.last_corners.astype("float32")))
+            self.recent_crops.append(self._warp(frame))
             if self.stable == STABLE_FRAMES and self._needs_tuning():
                 self.start_tuning(auto=True)
                 return
@@ -1214,7 +1308,7 @@ class App:
             # A different card slid on top of the last one, without lifting it away? A big change in
             # the picture's fingerprint says look now; but two cards can have alike fingerprints, so
             # matching points are checked every so often anyway.
-            crop = warp_card(frame, self.last_corners.astype("float32"))
+            crop = self._warp(frame)
             fp = fingerprint(crop)
             d = bin(fp[0] ^ self._scan_fp[0]).count("1") + bin(fp[1] ^ self._scan_fp[1]).count("1")
             if d > SWAP_DISTANCE or time.time() - self._swap_checked > SWAP_CHECK_EVERY:
@@ -1223,7 +1317,7 @@ class App:
                 and self._fails_in_place < MAX_FAILS_IN_PLACE and self.stable >= STABLE_FRAMES and self._can_recognise()
                 and (self.stable % 4 == 0 or self.stable >= SETTLED_FRAMES)):   # combining frames is slow
             crop = best_of(list(self.recent_crops)) if self.recent_crops else \
-                warp_card(frame, self.last_corners.astype("float32"))
+                self._warp(frame)
             if sharpness(crop) >= MIN_SHARPNESS or self.stable >= SETTLED_FRAMES:
                 self.waiting_for_removal = True
                 self._start_scan(crop, auto=True)
@@ -1289,7 +1383,7 @@ class App:
             return
         if self.last_corners is not None:
             img = best_of(list(self.recent_crops)) if self.recent_crops else \
-                warp_card(self.last_frame, self.last_corners.astype("float32"))
+                self._warp(self.last_frame)
         else:
             img = self.last_frame  # no outline found: let the model look at the whole frame
         self.waiting_for_removal = True

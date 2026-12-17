@@ -178,8 +178,11 @@ def _find_outline(frame: np.ndarray, gray: np.ndarray, min_area_frac: float) -> 
     return None
 
 
-def warp_card(frame: np.ndarray, corners: np.ndarray) -> np.ndarray:
-    """Perspective-correct the card to a CARD_W x CARD_H portrait image."""
+def warp_card(frame: np.ndarray, corners: np.ndarray, upscale: bool = False) -> np.ndarray:
+    """Perspective-correct the card to a CARD_W x CARD_H portrait image.
+
+    On a low-resolution webcam the card covers fewer pixels than that, so it's enlarged on the
+    way; upscale=True does that with Lanczos, which keeps letters and edges crisper."""
     tl, tr, br, bl = corners
     width = (np.linalg.norm(tr - tl) + np.linalg.norm(br - bl)) / 2
     height = (np.linalg.norm(bl - tl) + np.linalg.norm(br - tr)) / 2
@@ -190,7 +193,8 @@ def warp_card(frame: np.ndarray, corners: np.ndarray) -> np.ndarray:
         dtype="float32",
     )
     m = cv2.getPerspectiveTransform(corners, dst)
-    return cv2.warpPerspective(frame, m, (CARD_W, CARD_H))
+    return cv2.warpPerspective(frame, m, (CARD_W, CARD_H),
+                               flags=cv2.INTER_LANCZOS4 if upscale else cv2.INTER_LINEAR)
 
 
 def sharpness(img: np.ndarray) -> float:
@@ -212,13 +216,30 @@ class _SafeCapture:
     def __init__(self, cap):
         self._cap = cap
         self.lock = threading.Lock()
+        self._waiting = 0          # settings changes waiting their turn
+        self._count = threading.Lock()
 
     def read(self):
+        # The reading thread reads again straight away; let a waiting settings change go first,
+        # or it would hardly ever get the webcam.
+        for _ in range(100):
+            if not self._waiting:
+                break
+            time.sleep(0.002)
         with self.lock:
             return self._cap.read()
 
+    def _turn(self) -> bool:
+        with self._count:
+            self._waiting += 1
+        try:
+            return self.lock.acquire(timeout=1.0)
+        finally:
+            with self._count:
+                self._waiting -= 1
+
     def set(self, prop, value) -> bool:
-        if not self.lock.acquire(timeout=1.0):
+        if not self._turn():
             return False
         try:
             return bool(self._cap.set(prop, value))
@@ -226,7 +247,7 @@ class _SafeCapture:
             self.lock.release()
 
     def get(self, prop) -> float:
-        if not self.lock.acquire(timeout=1.0):
+        if not self._turn():
             return 0.0
         try:
             return float(self._cap.get(prop))
@@ -249,11 +270,47 @@ class _SafeCapture:
             self.lock.release()
 
 
+# Webcam controls offered under Settings → Advanced. OpenCV can't ask a webcam for its ranges, so
+# each slider covers what webcams commonly use; the webcam keeps a value inside its own range and
+# the slider then shows what it really took. (key, label, setting, automatic switch or None)
+CONTROLS = [
+    ("exposure", "Exposure", cv2.CAP_PROP_EXPOSURE, cv2.CAP_PROP_AUTO_EXPOSURE),
+    ("brightness", "Brightness", cv2.CAP_PROP_BRIGHTNESS, None),
+    ("contrast", "Contrast", cv2.CAP_PROP_CONTRAST, None),
+    ("saturation", "Colour", cv2.CAP_PROP_SATURATION, None),
+    ("gain", "Gain (boost in dim light)", cv2.CAP_PROP_GAIN, None),
+    ("sharpness", "Sharpness", cv2.CAP_PROP_SHARPNESS, None),
+    ("focus", "Focus", cv2.CAP_PROP_FOCUS, cv2.CAP_PROP_AUTOFOCUS),
+    ("white_balance", "White balance (warm ↔ cool)", cv2.CAP_PROP_WB_TEMPERATURE, cv2.CAP_PROP_AUTO_WB),
+]
+
+
+def control_range(key: str, current: float | None = None) -> tuple[float, float]:
+    """The slider's range for a control (stretched to take in the webcam's current value)."""
+    if key == "exposure":
+        lo, hi = (-13.0, 0.0) if _is_windows() else (1.0, 2000.0)   # DirectShow: log2 seconds
+    else:
+        lo, hi = {"brightness": (-64.0, 255.0), "focus": (0.0, 255.0),
+                  "white_balance": (2000.0, 10000.0)}.get(key, (0.0, 255.0))
+    if current is not None:
+        lo, hi = min(lo, current), max(hi, current)
+    return lo, hi
+
+
+def auto_value(auto_prop: int, on: bool) -> float:
+    """What a webcam expects for 'automatic on/off' (auto exposure differs by system)."""
+    if auto_prop == cv2.CAP_PROP_AUTO_EXPOSURE:
+        if _is_windows():
+            return 0.75 if on else 0.25
+        return 3.0 if on else 1.0
+    return 1.0 if on else 0.0
+
+
 class Camera:
     """A webcam. A background thread reads it, so a webcam that hangs never freezes the window;
     read() gives each new picture once (None when there's nothing new yet)."""
 
-    def __init__(self, index: int = 0, tuning: dict | None = None):
+    def __init__(self, index: int = 0, tuning: dict | None = None, manual: dict | None = None):
         self.index = index
         self.resolution: tuple[int, int] | None = None
         self._frame = None
@@ -275,6 +332,8 @@ class Camera:
             pass
         if tuning:
             self.apply(tuning)
+        if manual:
+            self.apply_manual(manual)
         self._thread = threading.Thread(target=self._run, name=f"camera-{index}", daemon=True)
         self._thread.start()
 
@@ -318,6 +377,52 @@ class Camera:
                 self.cap.set(cv2.CAP_PROP_EXPOSURE, float(tuning["exposure"]))
         except Exception:  # nosec B110 - a webcam that refuses just keeps its automatic settings
             pass
+
+    def control(self, key: str) -> tuple[float | None, bool | None]:
+        """(value, automatic on?) of a webcam control; None where the webcam doesn't say."""
+        _, _, prop, auto_prop = next(c for c in CONTROLS if c[0] == key)
+        try:
+            value = self.cap.get(prop)
+            auto = None
+            if auto_prop is not None:
+                a = self.cap.get(auto_prop)
+                auto = a == auto_value(auto_prop, True) if auto_prop == cv2.CAP_PROP_AUTO_EXPOSURE else a >= 0.5
+        except Exception:
+            return None, None
+        return (None if value == -1 else value), auto
+
+    def set_control(self, key: str, value: float | None = None, auto: bool | None = None) -> float | None:
+        """Change a control: turn its automatic mode on/off and/or set its value. Returns the value
+        the webcam actually took (None if it refused or doesn't say)."""
+        _, _, prop, auto_prop = next(c for c in CONTROLS if c[0] == key)
+        try:
+            if auto is not None and auto_prop is not None:
+                self.cap.set(auto_prop, auto_value(auto_prop, auto))
+            if value is not None:
+                if auto_prop is not None and auto is None:
+                    self.cap.set(auto_prop, auto_value(auto_prop, False))   # a value means manual
+                if not self.cap.set(prop, float(value)):
+                    return None
+            got = self.cap.get(prop)
+        except Exception:
+            return None
+        return None if got == -1 else got
+
+    def apply_manual(self, manual: dict) -> None:
+        """Re-apply the controls set by hand under Settings → Advanced.
+        manual: {key: value, key + "_auto": bool}."""
+        for key, _, _, auto_prop in CONTROLS:
+            auto = manual.get(key + "_auto") if auto_prop is not None else None
+            value = manual.get(key) if not auto else None
+            if auto is not None or value is not None:
+                self.set_control(key, value, auto)
+
+    def open_driver_settings(self) -> bool:
+        """The webcam maker's own settings window (Windows only). False where there's none."""
+        try:
+            return _is_windows() and bool(self.cap.set(cv2.CAP_PROP_SETTINGS, 1))
+        except Exception:
+            return False
 
     def is_open(self) -> bool:
         return not self._closed and self.cap.isOpened()

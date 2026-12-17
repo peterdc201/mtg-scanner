@@ -1,11 +1,14 @@
-"""The Settings window: the colour of the app's buttons (more settings can join it later)."""
+"""The Settings window: button colour, sounds, prices, and (once "Show advanced settings" is
+ticked) the webcam's own controls and picture options for cheaper webcams."""
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 
 import customtkinter as ctk
 
 from . import theme as T
+from .camera import CONTROLS, control_range
 
 
 class SettingsWindow:
@@ -45,8 +48,18 @@ class SettingsWindow:
         T.switch(body, "Update prices once a day (for the price history graph)", self.daily_var,
                  lambda: app.set_daily_prices(self.daily_var.get())).pack(anchor="w")
 
-        bottom = ctk.CTkFrame(body, fg_color="transparent")
+        self.adv_var = tk.BooleanVar(value=bool(app.settings.get("advanced")))
+        ctk.CTkCheckBox(body, text="Show advanced settings (webcam controls, picture upscaling)",
+                        variable=self.adv_var, command=self._toggle_advanced, font=T.F(13), text_color=T.TEXT,
+                        fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, border_color=T.BORDER,
+                        checkmark_color=T.ACCENT_TEXT).pack(anchor="w", pady=(20, 0))
+        self.adv: ctk.CTkScrollableFrame | None = None
+        self._pending: dict[str, str] = {}
+
+        bottom = self.bottom = ctk.CTkFrame(body, fg_color="transparent")
         bottom.pack(fill="x", pady=(20, 0))
+        if self.adv_var.get():
+            self._build_advanced()
         T.button(bottom, "Close", self.win.destroy, width=90).pack(side="right")
         win.bind("<Escape>", lambda e: self.win.destroy())
         win.after(50, self._place)
@@ -71,3 +84,140 @@ class SettingsWindow:
     def pick(self, name: str) -> None:
         self.app.set_accent(name)
         self._paint_swatches()
+
+    # ------------------------------------------------------------- advanced
+    def _toggle_advanced(self) -> None:
+        on = bool(self.adv_var.get())
+        self.app.set_advanced(on)
+        if on:
+            self._build_advanced()
+        elif self.adv is not None:
+            self.adv.destroy()
+            self.adv = None
+        self.win.after(10, self._place)
+
+    def _build_advanced(self) -> None:
+        if self.adv is not None:
+            return
+        app = self.app
+        adv = self.adv = ctk.CTkScrollableFrame(self.bottom.master, fg_color=T.PANEL, corner_radius=12,
+                                                width=580, height=380)
+        adv.pack(fill="x", pady=(10, 0), before=self.bottom)
+        note = dict(font=T.F(11), text_color=T.MUTED, anchor="w", justify="left", wraplength=540)
+
+        T.section(adv, "Webcam").pack(anchor="w", padx=12, pady=(10, 2))
+        cam = app.camera
+        self.controls: dict[str, dict] = {}
+        if not hasattr(cam, "set_control") or not cam.is_open():
+            ctk.CTkLabel(adv, text="These are for a webcam. A phone camera's exposure and focus are set in its own "
+                                   "app; the picture options below work for it too.", **note
+                         ).pack(fill="x", padx=12, pady=(0, 6))
+        else:
+            ctk.CTkLabel(adv, text="Changes show straight away in the camera picture and are kept for this webcam. "
+                                   "Not every webcam has every control: one it ignores stays where it is.", **note
+                         ).pack(fill="x", padx=12, pady=(0, 6))
+            for key, label, _, auto_prop in CONTROLS:
+                self._control_row(adv, key, label, auto_prop is not None)
+            row = ctk.CTkFrame(adv, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=(6, 4))
+            T.button(row, "Reset webcam to automatic", self._reset_webcam, width=200).pack(side="left")
+            if sys.platform == "win32":
+                T.button(row, "Webcam's own settings…", self._driver_settings, width=180).pack(side="left", padx=8)
+
+        T.section(adv, "Picture (any camera)").pack(anchor="w", padx=12, pady=(14, 2))
+        ctk.CTkLabel(adv, text="Done by the app on each picture, so they help webcams without the controls above.",
+                     **note).pack(fill="x", padx=12, pady=(0, 6))
+        pic = app.settings.get("picture") or {}
+        self.upscale_var = tk.BooleanVar(value=bool(pic.get("upscale")))
+        T.switch(adv, "Upscale the card picture (sharper letters on low-resolution webcams)", self.upscale_var,
+                 lambda: app.set_picture(upscale=bool(self.upscale_var.get()))).pack(anchor="w", padx=12, pady=2)
+        self.picture_sliders = {}
+        for key, label, lo, hi, default, fmt in (
+                ("sharpen", "Sharpen", 0, 100, 0, "{:.0f}"),
+                ("brightness", "Brightness", -100, 100, 0, "{:+.0f}"),
+                ("contrast", "Contrast", 50, 200, 100, "{:.0f}%")):
+            self.picture_sliders[key] = self._slider_row(
+                adv, label, lo, hi, pic.get(key, default), fmt,
+                lambda v, k=key: app.set_picture(**{k: round(float(v))}), name="pic-" + key)
+        row = ctk.CTkFrame(adv, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=(6, 10))
+        T.button(row, "Reset picture", self._reset_picture, width=140).pack(side="left")
+
+    def _slider_row(self, master, label, lo, hi, value, fmt, on_change, name):
+        row = ctk.CTkFrame(master, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(row, text=label, font=T.F(12), text_color=T.TEXT, width=170, anchor="w").pack(side="left")
+        shown = ctk.CTkLabel(row, text="", font=T.F(12), text_color=T.MUTED, width=56, anchor="e")
+        slider = ctk.CTkSlider(row, from_=lo, to=hi, width=200, progress_color=T.ACCENT, button_color=T.ACCENT,
+                               button_hover_color=T.ACCENT_HOVER, fg_color=T.BORDER)
+        slider.set(value if value is not None else (lo + hi) / 2)
+        shown.configure(text=fmt.format(slider.get()) if value is not None else "?")
+
+        def moved(v):
+            shown.configure(text=fmt.format(v))
+            self._later(name, lambda: on_change(v))      # a webcam is slow to change: only the last move
+        slider.configure(command=moved)
+        slider.pack(side="left", padx=(0, 6))
+        shown.pack(side="left")
+        return {"slider": slider, "shown": shown, "fmt": fmt}
+
+    def _later(self, name: str, fn) -> None:
+        if name in self._pending:
+            self.win.after_cancel(self._pending.pop(name))
+        def run():
+            self._pending.pop(name, None)
+            try:
+                fn()
+            except tk.TclError:
+                pass  # nosec B110 - the window was closed in the meantime
+        self._pending[name] = self.win.after(150, run)
+
+    def _control_row(self, master, key: str, label: str, has_auto: bool) -> None:
+        value, auto = self.app.camera.control(key)
+        lo, hi = control_range(key, value)
+        fmt = "{:.0f}" if hi - lo > 50 else "{:.1f}"
+        parts = self._slider_row(master, label, lo, hi, value, fmt,
+                                 lambda v: self._set_control(key, value=float(v)), name="cam-" + key)
+        auto_var = None
+        if has_auto:
+            auto_var = tk.BooleanVar(value=bool(auto))
+            ctk.CTkCheckBox(parts["slider"].master, text="Auto", variable=auto_var, width=70, font=T.F(12),
+                            text_color=T.TEXT, fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER,
+                            border_color=T.BORDER, checkmark_color=T.ACCENT_TEXT,
+                            command=lambda: self._set_control(key, auto=bool(auto_var.get()))
+                            ).pack(side="left", padx=(10, 0))
+        self.controls[key] = dict(parts, auto=auto_var)
+
+    def _set_control(self, key: str, value=None, auto=None) -> None:
+        c = self.controls[key]
+        got = self.app.set_manual_control(key, value, auto)
+        if value is not None and c["auto"] is not None:
+            c["auto"].set(False)                      # moving the slider means: set it by hand
+        if got is not None:
+            lo, hi = c["slider"].cget("from_"), c["slider"].cget("to")
+            if lo <= got <= hi:
+                c["slider"].set(got)                  # show what the webcam really took
+            c["shown"].configure(text=c["fmt"].format(got))
+
+    def _reset_webcam(self) -> None:
+        self.app.reset_manual_controls()
+        for key, c in self.controls.items():
+            value, auto = self.app.camera.control(key)
+            if value is not None:
+                lo, hi = c["slider"].cget("from_"), c["slider"].cget("to")
+                c["slider"].set(min(max(value, lo), hi))
+                c["shown"].configure(text=c["fmt"].format(value))
+            if c["auto"] is not None and auto is not None:
+                c["auto"].set(auto)
+
+    def _driver_settings(self) -> None:
+        if not self.app.camera.open_driver_settings():
+            self.app.set_status("This webcam has no settings window of its own.", "info")
+
+    def _reset_picture(self) -> None:
+        self.app.set_picture(upscale=False, sharpen=0, brightness=0, contrast=100)
+        self.upscale_var.set(False)
+        for key, value in (("sharpen", 0), ("brightness", 0), ("contrast", 100)):
+            p = self.picture_sliders[key]
+            p["slider"].set(value)
+            p["shown"].configure(text=p["fmt"].format(value))

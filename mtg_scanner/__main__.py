@@ -54,7 +54,7 @@ def self_test(report: Path) -> int:
             col.db.close()
         assert camera.find_card(numpy.zeros((480, 640, 3), numpy.uint8)) is None
         from . import copies
-        assert copies.script().is_file(), f"the clean-up script is missing: {copies.script()}"
+        assert copies.read_shortcut(Path(tempfile.gettempdir()) / "missing.lnk") == ("", "")
         root = ctk.CTk()
         window_icon.apply(root, Path(tempfile.gettempdir()))
         root.update()

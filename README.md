@@ -20,22 +20,24 @@ Download **[`MTG Card Scanner Setup.exe`](downloads/MTG%20Card%20Scanner%20Setup
 
 No GitHub account or key is needed.
 
-1. Setup **downloads the ready-made program** (`MTG Card Scanner.exe`, about 100 MB) from the newest release on GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner`, and checks its SHA-256 fingerprint before installing it. No Python is needed.
-2. Only if there's no release on GitHub yet does it fall back to the old way: it downloads the app's code, installs **Python 3.12** from python.org if needed (after checking the download is signed by the Python Software Foundation), and the app's parts (about 100 MB) into the app's own Python environment.
+1. Setup **downloads the ready-made program** (`MTG Card Scanner.exe`, about 100 MB) from the newest release on GitHub into `%LOCALAPPDATA%\Programs\MTG Card Scanner`, using Windows' own `curl.exe`. It checks the program's SHA-256 fingerprint with Windows' own `certutil.exe` before installing it. No Python is needed, and Setup runs no scripts.
+2. If MTG Card Scanner is open, Setup closes it before replacing it.
 3. It adds **MTG Card Scanner** to the Desktop and the Start menu, and an uninstaller to Windows' *Installed apps*. Leave **Start MTG Card Scanner** ticked on the last page to open it straight away.
-4. It **removes other copies** of the app, so you end up with one (see *One copy of the app* below).
+4. The first time the app starts, it **removes other copies** of itself, so you end up with one (see *One copy of the app* below).
 
-Windows may say "Windows protected your PC", because Setup isn't code-signed. Click **More info → Run anyway**. If something goes wrong, Setup says why, and the details are in `install-log.txt` in the app's folder. Running Setup again repairs the install and brings the app up to date. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
+Windows may say "Windows protected your PC", because Setup isn't code-signed yet (free signing through the SignPath Foundation has been prepared, see [CODE_SIGNING.md](CODE_SIGNING.md)). Click **More info → Run anyway**. If something goes wrong, Setup says why in its window. Running Setup again repairs the install and brings the app up to date. Your collection lives in `.mtg_scanner` in your user folder, so installing again or uninstalling never deletes it.
 
 Updates then come through the app's **⟳** button (see *Updating the app from GitHub*). Nothing is rebuilt on your PC, so no extra tools are needed.
 
-**One copy of the app.** If MTG Card Scanner is open, Setup closes it before replacing it. Then it removes other copies of the app on this PC, found by what they are rather than by their names:
+**One copy of the app.** The first time a newly installed or updated app starts, it removes other copies of the app on this PC, found by what they are rather than by their names:
 - **shortcuts** on the Desktop (OneDrive's Desktop too) and in the Start menu that start another copy of the app, a copy that no longer exists, or repeat another shortcut in the same place. One shortcut to the installed app stays in each place;
 - **other installs** of the app, for example from installing again into a different folder or an old install that ran from the code, along with their entries in *Installed apps*. A running copy is closed first.
 
-A folder is only removed when it's clearly an install of this app: it holds the app and is named *MTG Card Scanner…* or has the app's uninstaller in it. **Never touched:** your collection (`.mtg_scanner`), a program file lying loose in a folder like Downloads (only its shortcuts go), a program you built yourself in a `dist` folder, and anything else. Setup lists everything it removed. After an update through the **⬆** button, the new version does the same once, and says in the status bar what it removed.
+A folder is only removed when it's clearly an install of this app: it holds the app and is named *MTG Card Scanner…* or has the app's uninstaller in it. **Never touched:** your collection (`.mtg_scanner`), a program file lying loose in a folder like Downloads (only its shortcuts go), a program you built yourself in a `dist` folder, and anything else. The app says in the status bar what it removed. It does this itself, in Python, without running any scripts.
 
-**Installed with an older Setup?** That version runs the app from its code with Python. It keeps updating that way and keeps working; to switch to the ready-made program, download the new Setup and run it once (your collection is kept).
+**Installed with an older Setup?** Some older versions ran the app from its code with Python. That keeps updating and working; to switch to the ready-made program, download the new Setup and run it once. It removes the old code and Python environment (your collection is kept).
+
+**Antivirus programs.** Programs packed with PyInstaller are sometimes flagged by mistake, because PyInstaller's ready-made starter program is shared by many programs, some of them malware. So the program is built with a starter program compiled from source on GitHub, carries proper file details (name, version, licence), and isn't compressed with UPX. Setup only uses Windows' own tools and runs no hidden scripts. If your antivirus still complains, report the file as a false positive to its maker (for Microsoft Defender: the *Submit a file* page on microsoft.com).
 
 Every release on GitHub also carries the newest `MTG-Card-Scanner-Setup.exe`. To make Setup.exe yourself, run `installer/build_installer.sh` on Linux or macOS with NSIS installed (`apt install nsis` / `brew install makensis`).
 
@@ -177,7 +179,7 @@ pip install -r requirements.txt pytest
 python -m pytest
 ```
 
-On Linux without a screen, run `xvfb-run -a python -m pytest`. Tests that need PowerShell or a screen are skipped when there isn't one.
+On Linux without a screen, run `xvfb-run -a python -m pytest`. Tests that need Windows, NSIS or a screen are skipped when there isn't one.
 
 ## Using it
 
@@ -348,7 +350,7 @@ mtg_scanner/
   cardview.py, theme.py             shared card preview, colours and widgets
 run_scanner.py                      entry point for the standalone program
 constraints.txt                     exact versions of the parts the app is tested with
-installer/                          Windows Setup.exe: setup.nsi, install.ps1, build_installer.sh
+installer/                          Windows Setup.exe: setup.nsi, build_installer.sh; version_info.py (file details)
 build_windows.bat, build.sh         build the standalone program with PyInstaller
 tests/                              automatic tests (python -m pytest)
 .github/workflows/build.yml         GitHub: runs the tests, then builds and publishes the program
@@ -356,3 +358,20 @@ assets/icon.ico, icon.png           program icon
 ```
 
 Your camera choice is saved in `settings.json` in the same folder. The collection is a plain SQLite file (`collection.db`), so you can open it with any SQLite tool.
+
+## Licence
+
+MTG Card Scanner is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License, version 3** (see [`LICENSE`](LICENSE)). In short: you may use, change
+and share it, and anything you build from it and share must stay open source under the same licence.
+It comes with no warranty.
+
+Copyright (C) 2026 peterdc201
+
+The parts it uses have their own licences (OpenCV and Requests: Apache 2.0; NumPy: BSD; Pillow:
+HPND; CustomTkinter: MIT; Qwen3-VL: Apache 2.0), all of which allow this. Card data and pictures come
+from [Scryfall](https://scryfall.com); Magic: The Gathering is © Wizards of the Coast, and this app
+isn't made or endorsed by them.
+
+How the Windows program is built, and the plan to have it code-signed: see
+[`CODE_SIGNING.md`](CODE_SIGNING.md).

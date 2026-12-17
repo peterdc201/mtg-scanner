@@ -74,18 +74,39 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install the app's parts and PyInstaller
-        run: python -m pip install -r requirements.txt -c constraints.txt pyinstaller
+      - name: Install the app's parts
+        run: python -m pip install -r requirements.txt -c constraints.txt
+      # PyInstaller's ready-made starter program (bootloader) is shared by countless programs,
+      # some of them malware, so antivirus programs often flag it. Compiling it here gives this
+      # program its own.
+      - name: Install PyInstaller, with its starter program compiled here
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        run: python -m pip install --no-binary pyinstaller --no-cache-dir pyinstaller
+      - name: Check the starter program was compiled here
+        shell: pwsh
+        run: |
+          # it must differ from the ready-made one that comes in PyInstaller's package
+          $dir = python -c "import os, PyInstaller; print(os.path.dirname(PyInstaller.__file__))"
+          $version = python -c "import PyInstaller; print(PyInstaller.__version__)"
+          $mine = (Get-FileHash (Join-Path $dir 'bootloader\Windows-64bit-intel\runw.exe')).Hash
+          python -m pip download --no-deps --no-binary :all: "pyinstaller==$version" -d "$env:RUNNER_TEMP\pyi" -q
+          $tarball = Get-ChildItem "$env:RUNNER_TEMP\pyi\pyinstaller-*.tar.gz" | Select-Object -First 1
+          tar -xzf $tarball.FullName -C $env:RUNNER_TEMP "pyinstaller-$version/PyInstaller/bootloader/Windows-64bit-intel/runw.exe"
+          $stock = (Get-FileHash "$env:RUNNER_TEMP\pyinstaller-$version\PyInstaller\bootloader\Windows-64bit-intel\runw.exe").Hash
+          "Starter program compiled here: $mine (PyInstaller's ready-made one: $stock)"
+          if ($mine -eq $stock) { throw "PyInstaller's starter program wasn't compiled here." }
       - name: Stamp the version into the program
         shell: bash
         run: |
           printf '"""Which version of the code this is (filled in when it is packed or updated)."""\nCOMMIT = "%s"\n' \
             "$GITHUB_SHA" > mtg_scanner/build_info.py
+          python installer/version_info.py "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" version_info.txt
       - name: Build
         run: >
-          python -m PyInstaller --noconfirm --clean --onefile --windowed
-          --name "MTG Card Scanner" --icon assets\icon.ico
-          --collect-data customtkinter --add-data "installer\tidy_copies.ps1;installer" run_scanner.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
+          --name "MTG Card Scanner" --icon assets\icon.ico --version-file version_info.txt
+          --collect-data customtkinter run_scanner.py
       - name: Check the program starts
         shell: pwsh
         run: |
@@ -93,19 +114,85 @@ jobs:
           $p = Start-Process -FilePath 'dist\MTG Card Scanner.exe' -ArgumentList '--self-test', "`"$report`"" -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0) { throw "The program's self-test failed (exit code $($p.ExitCode))." }
-      - name: Name it and make its fingerprint
+          $info = (Get-Item 'dist\MTG Card Scanner.exe').VersionInfo
+          "File details: $($info.FileDescription) $($info.FileVersion) / $($info.LegalCopyright)"
+          if ($info.FileDescription -ne 'MTG Card Scanner') { throw "The program's file details are missing." }
+      - name: Gather the program and Setup
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item 'dist\MTG Card Scanner.exe' 'release\MTG-Card-Scanner.exe'
-          $hash = (Get-FileHash 'release\MTG-Card-Scanner.exe' -Algorithm SHA256).Hash.ToLower()
-          Set-Content -Path 'release\MTG-Card-Scanner.exe.sha256' -Value "$hash  MTG-Card-Scanner.exe" -Encoding ascii -NoNewline
-          Get-Item release\* | Format-Table Name, Length
       - name: Fetch Setup
         uses: actions/download-artifact@v4
         with:
           name: setup
           path: release
+      # Free code signing for open-source projects (SignPath Foundation, see CODE_SIGNING.md).
+      # Off until SignPath has accepted the project and these repository settings are filled in:
+      # variable SIGNPATH_ORGANIZATION_ID (and, if not the defaults, SIGNPATH_PROJECT_SLUG and
+      # SIGNPATH_POLICY_SLUG) and secret SIGNPATH_API_TOKEN.
+      - name: Hand the unsigned files to SignPath
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: |
+            release/MTG-Card-Scanner.exe
+            release/MTG-Card-Scanner-Setup.exe
+          retention-days: 1
+      - name: Sign them (SignPath)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'mtg-scanner' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Use the signed files
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          Copy-Item signed\* release\ -Force
+          $p = Start-Process -FilePath 'release\MTG-Card-Scanner.exe' -ArgumentList '--self-test', "`"$env:RUNNER_TEMP\signed-test.txt`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The signed program's self-test failed." }
+          Get-AuthenticodeSignature release\*.exe | Format-Table Status, Path
+      - name: Make the program's fingerprint
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash 'release\MTG-Card-Scanner.exe' -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path 'release\MTG-Card-Scanner.exe.sha256' -Value "$hash  MTG-Card-Scanner.exe" -Encoding ascii -NoNewline
+          Get-Item release\* | Format-Table Name, Length
+      - name: Check Setup installs the program, and refuses a changed one
+        shell: pwsh
+        run: |
+          # Setup downloads from a stand-in for GitHub on this machine; silent install into a test folder
+          $bad = Join-Path $env:RUNNER_TEMP 'bad'
+          New-Item -ItemType Directory -Force $bad | Out-Null
+          Copy-Item release\MTG-Card-Scanner.exe $bad
+          Set-Content "$bad\MTG-Card-Scanner.exe.sha256" ('0' * 64) -Encoding ascii -NoNewline
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1' -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          try {
+            $good = Join-Path $env:RUNNER_TEMP 'setup-good'
+            $p = Start-Process 'release\MTG-Card-Scanner-Setup.exe' -ArgumentList '/S', '/BASEURL=http://127.0.0.1:8765/release', "/D=$good" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Setup failed (exit code $($p.ExitCode))." }
+            $want = (Get-FileHash release\MTG-Card-Scanner.exe).Hash
+            if ((Get-FileHash "$good\MTG Card Scanner.exe").Hash -ne $want) { throw 'Setup installed the wrong program.' }
+            if (-not (Test-Path "$good\Uninstall.exe")) { throw 'Setup made no uninstaller.' }
+            Copy-Item $bad -Destination (Join-Path $env:GITHUB_WORKSPACE 'bad') -Recurse
+            $changed = Join-Path $env:RUNNER_TEMP 'setup-bad'
+            $p = Start-Process 'release\MTG-Card-Scanner-Setup.exe' -ArgumentList '/S', '/BASEURL=http://127.0.0.1:8765/bad', "/D=$changed" -Wait -PassThru
+            if ($p.ExitCode -eq 0 -or (Test-Path "$changed\MTG Card Scanner.exe")) { throw 'Setup installed a program that does not match its fingerprint.' }
+            "Setup: installs the program, refuses a changed one."
+          } finally {
+            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $env:GITHUB_WORKSPACE 'bad') -Recurse -Force -ErrorAction SilentlyContinue
+            Start-Process "$good\Uninstall.exe" -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue
+          }
       - name: Publish the release
         shell: bash
         env:

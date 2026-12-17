@@ -1704,7 +1704,7 @@ class App:
 
     def _remove_other_copies(self) -> None:
         """Once per version (so after each update): remove other copies of the app on this PC and their
-        shortcuts, as Setup does. Windows, Setup-installed copies only (see copies.py)."""
+        shortcuts. Windows, Setup-installed copies only (see copies.py)."""
         version = updater.installed_commit()
         if not version or self.settings.get("tidied_for") == version or not copies.available():
             return

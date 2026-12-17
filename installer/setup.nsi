@@ -77,11 +77,17 @@ Function .onInit
     Abort
   ${EndIf}
   StrCpy $BaseUrl "${DEFAULT_BASEURL}"
+  ; /BASEURL=<address>: everything up to the next space (NSIS's GetOptions would stop at the first "/")
   ${GetParameters} $R0
-  ClearErrors
-  ${GetOptions} $R0 "/BASEURL=" $R1
-  ${IfNot} ${Errors}
-    StrCpy $BaseUrl $R1
+  ${StrLoc} $R1 "$R0" "/BASEURL=" ">"
+  ${If} $R1 != ""
+    IntOp $R1 $R1 + 9
+    StrCpy $R2 $R0 "" $R1
+    ${StrLoc} $R3 "$R2" " " ">"
+    ${If} $R3 != ""
+      StrCpy $R2 $R2 $R3
+    ${EndIf}
+    StrCpy $BaseUrl $R2
   ${EndIf}
 FunctionEnd
 
@@ -123,6 +129,7 @@ Section "Install"
   CreateDirectory "$INSTDIR\download"
 
   DetailPrint "Downloading the app from GitHub. This takes a minute or two..."
+  DetailPrint "From: $BaseUrl"
   Push "${ASSET}"
   Push "$INSTDIR\download\${ASSET}"
   Call Download

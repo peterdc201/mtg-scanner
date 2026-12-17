@@ -179,6 +179,7 @@ jobs:
           try {
             $good = Join-Path $env:RUNNER_TEMP 'setup-good'
             $p = Start-Process 'release\MTG-Card-Scanner-Setup.exe' -ArgumentList '/S', '/BASEURL=http://127.0.0.1:8765/release', "/D=$good" -Wait -PassThru
+            "Setup finished with exit code $($p.ExitCode)"
             if ($p.ExitCode -ne 0) { throw "Setup failed (exit code $($p.ExitCode))." }
             $want = (Get-FileHash release\MTG-Card-Scanner.exe).Hash
             if ((Get-FileHash "$good\MTG Card Scanner.exe").Hash -ne $want) { throw 'Setup installed the wrong program.' }
@@ -191,7 +192,7 @@ jobs:
           } finally {
             Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
             Remove-Item (Join-Path $env:GITHUB_WORKSPACE 'bad') -Recurse -Force -ErrorAction SilentlyContinue
-            Start-Process "$good\Uninstall.exe" -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue
+            if (Test-Path "$good\Uninstall.exe") { Start-Process "$good\Uninstall.exe" -ArgumentList '/S' -Wait }
           }
       - name: Publish the release
         shell: bash

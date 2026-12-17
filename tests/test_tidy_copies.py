@@ -97,7 +97,7 @@ def test_other_copies_and_their_shortcuts_go(pc):
     assert (pc["dist"] / f"{APP}.exe").exists() and (pc["downloads"] / "MTG-Card-Scanner.exe").exists()
     assert (pc["downloads"] / "holiday.jpg").exists() and (pc["home"] / "Notes" / "notes.txt").exists()
     # shortcuts: one per folder to the kept copy stays; ones to anything else of the app go
-    left = sorted(str(p.relative_to(pc["home"])) for p in pc["home"].rglob("*.lnk"))
+    left = sorted(p.relative_to(pc["home"]).as_posix() for p in pc["home"].rglob("*.lnk"))
     assert left == sorted([f"Desktop/{APP}.lnk", "Desktop/Notepad.lnk", f"OneDrive/Desktop/{APP}.lnk",
                            f"Start Menu/Programs/{APP}.lnk"])
     assert "Left alone" in out and str(pc["dist"]) in out
@@ -106,12 +106,10 @@ def test_other_copies_and_their_shortcuts_go(pc):
 
 @needs_powershell
 def test_dry_run_changes_nothing(pc):
-    def files():       # (PowerShell keeps its own cache in the home folder: not ours)
-        return sorted(p for p in pc["home"].rglob("*")
-                      if not any(part.startswith(".") and part != ".mtg_scanner" for part in p.parts))
-    before = files()
+    # (PowerShell may add its own cache files to the pretend home folder: only removals count)
+    before = {p: p.read_bytes() for p in pc["home"].rglob("*") if p.is_file()}
     out = tidy(pc, "-DryRun")
-    assert files() == before
+    assert all(p.is_file() and p.read_bytes() == data for p, data in before.items())
     assert "Done: 2 old copies and 7 shortcuts removed." in out
 
 

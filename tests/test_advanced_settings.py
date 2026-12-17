@@ -206,8 +206,95 @@ def test_phone_camera_gets_a_note_instead_of_webcam_controls(app, knobs):
     win = SettingsWindow(app)
     try:
         assert win.adv is not None and win.controls == {}
-        assert set(win.picture_sliders) == {"sharpen", "brightness", "contrast"}
+        assert set(win.picture_sliders) == {"zoom", "sharpen", "brightness", "contrast"}
         assert app.set_manual_control("exposure", -5) is None          # nothing to change on a phone
     finally:
         win.win.destroy()
         app.camera = real
+
+
+# ------------------------------------------------------------------ software zoom
+def test_zoom_view_takes_part_of_the_picture():
+    frame = np.arange(480 * 640 * 3, dtype=np.uint32).reshape(480, 640, 3)
+    assert C.zoom_view(frame, 1.0) is frame
+    view = C.zoom_view(frame, 2.0)
+    assert view.shape == (240, 320, 3) and (view == frame[120:360, 160:480]).all()   # the webcam's own pixels
+    corner = C.zoom_view(frame, 4.0, 0.0, 0.0)                    # held inside the picture
+    assert corner.shape == (120, 160, 3) and (corner == frame[:120, :160]).all()
+    assert C.zoom_view(frame, 99).shape == (120, 160, 3)          # at most 4x
+    assert C.clamp_centre(2.0, 0.1, 0.9) == (0.25, 0.75)
+
+
+def far_away_card():
+    """A webcam mounted high up: the card is a small part of a 1280x720 picture."""
+    card = np.full((880, 630, 3), 230, np.uint8)
+    cv2.rectangle(card, (30, 30), (600, 850), (40, 90, 160), 8)
+    rng = np.random.default_rng(3)
+    for _ in range(30):
+        x, y = int(rng.integers(40, 450)), int(rng.integers(60, 830))
+        cv2.putText(card, "Flying", (x, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
+    frame = np.full((720, 1280, 3), 45, np.uint8)
+    frame += np.random.default_rng(4).integers(0, 6, frame.shape, dtype=np.uint8)
+    frame[300:440, 700:800] = cv2.resize(card, (100, 140), interpolation=cv2.INTER_AREA)
+    return frame
+
+
+def test_zooming_finds_a_card_too_small_to_find_otherwise():
+    frame = far_away_card()
+    small = lambda f: cv2.resize(f, (520, int(f.shape[0] * 520 / f.shape[1])))   # as the app looks
+    assert C.find_card(small(frame)) is None                     # too small a part of the picture
+    view = C.zoom_view(frame, 3.0, 750 / 1280, 370 / 720)
+    assert C.find_card(small(view)) is not None
+
+
+def test_zoom_on_the_camera_picture(app, knobs):
+    Webcam.mode = "card"
+    pump(app.root, 1, until=lambda: app.last_frame is not None)
+    full = app.last_frame.shape
+    label = app.cam_label
+    w, h = label.winfo_width(), label.winfo_height()
+
+    class Wheel:
+        def __init__(self, up, x=w / 2, y=h / 2):
+            self.num, self.delta, self.x, self.y, self.widget = (4 if up else 5), (120 if up else -120), x, y, label
+
+    app._wheel_zoom(Wheel(True))
+    assert app._zoom[0] == 1.0                                    # advanced settings off: no zoom
+    app.open_settings()
+    win = app._settings_window
+    try:
+        win.adv_var.set(True)
+        win._toggle_advanced()
+        for _ in range(3):
+            app._wheel_zoom(Wheel(True))
+        assert abs(app._zoom[0] - 1.25 ** 3) < 0.01
+        assert abs(float(win.picture_sliders["zoom"]["shown"].cget("text")[:-1]) - 1.95) < 0.06   # it follows
+        app.last_frame = None
+        pump(app.root, 1, until=lambda: app.last_frame is not None)
+        assert app.last_frame.shape[1] < full[1] * 0.6
+        assert app.settings["picture"]["zoom"] == 1.95
+
+        cx = app._zoom[1]
+        app._drag_start(Wheel(True, 100, 100))
+        app._drag(Wheel(True, 0, 100))                            # drag left: look further right
+        app._drag_end(None)
+        assert app._zoom[1] > cx
+
+        app._wheel_zoom(Wheel(True, 0, 0))                        # zooms in towards the mouse
+        zoom, x, y = app._zoom
+        assert y < 0.5
+
+        app.settings["advanced"] = True
+        for _ in range(20):
+            app._wheel_zoom(Wheel(False))
+        assert app._zoom == (1.0, 0.5, 0.5)                       # all the way out: the whole picture
+
+        app._set_zoom(3.0, 0.5, 0.5)
+        win._reset_picture()
+        assert app._zoom == (1.0, 0.5, 0.5)
+        app._set_zoom(3.0, 0.5, 0.5)
+        win.adv_var.set(False)
+        win._toggle_advanced()                                    # unticked: the whole picture again
+        assert app._zoom[0] == 1.0
+    finally:
+        win.win.destroy()

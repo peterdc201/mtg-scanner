@@ -129,17 +129,18 @@ Click **⚙** at the top (next to the tabs):
 - **Button colour:** pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
 - **Scan sounds:** a short sound for each scan. Rising notes: added. One note: found. Falling notes: please check it. Low buzz: not recognised. On by default.
 - **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
-- **Show advanced settings:** off by default. Tick it to get controls for cheaper webcams (see below). Untick it and everything goes back to how the app normally works; your choices are kept for next time.
+- **Show advanced settings:** off by default. Tick it to get controls for cheaper webcams, picture upscaling and zoom (see below). Untick it and everything goes back to how the app normally works; your choices are kept for next time.
 
 #### Advanced settings (for cheaper webcams)
 
 **Webcam** (not a phone camera): sliders for **Exposure**, **Brightness**, **Contrast**, **Colour**, **Gain**, **Sharpness**, **Focus** and **White balance**, with an **Auto** box for exposure, focus and white balance. Changes show in the camera picture straight away and are remembered for that webcam. Moving a slider switches its Auto off. Not every webcam has every control: a control your webcam ignores stays where it is, and a slider jumps to the value the webcam really took. **Reset webcam to automatic** puts the webcam back the way it was. On Windows, **Webcam's own settings…** opens the webcam maker's settings window, which shows its exact ranges. Exposure or focus set here also stops the automatic camera tuning for that webcam.
 
 **Picture** (any camera, done by the app itself):
+- **Zoom (1x to 4x):** for a webcam mounted too high or too far away, where the card is only a small part of the picture. Zoom picks out the part of the picture with the card, using only what the webcam really sees (no made-up detail), so the app can find the card's outline and read it from the webcam's own pixels. You can also **scroll on the camera picture** to zoom in towards the mouse, **drag** it to move around, and **double-click** it to go back to 1x. The zoom level shows in the corner of the camera picture. Zoom in only as far as the card still fits with a little table around it.
 - **Upscale the card picture:** enlarges the card with a higher-quality method (Lanczos), so small letters stay crisper. Helps most on 640×480 and 720p webcams, where the card covers only a few hundred pixels.
 - **Sharpen:** makes edges and letters crisper. About 40–80 suits most cheap webcams. In our tests, upscaling gave about 13% more matching points for picture matching, and upscaling plus sharpening about 25%, without making different cards look alike.
 - **Brightness** and **Contrast:** for a picture that's too dark or washed out. They change the camera picture you see too.
-- **Reset picture** turns them all off.
+- **Reset picture** turns them all off (and zooms back out).
 
 Try the webcam's own **Exposure** first for glare or a dark picture: it changes what the camera captures, while the picture options can only work with what it captured.
 

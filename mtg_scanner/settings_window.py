@@ -8,7 +8,7 @@ import tkinter as tk
 import customtkinter as ctk
 
 from . import theme as T
-from .camera import CONTROLS, control_range
+from .camera import CONTROLS, MAX_ZOOM, control_range
 
 
 class SettingsWindow:
@@ -132,6 +132,12 @@ class SettingsWindow:
         T.switch(adv, "Upscale the card picture (sharper letters on low-resolution webcams)", self.upscale_var,
                  lambda: app.set_picture(upscale=bool(self.upscale_var.get()))).pack(anchor="w", padx=12, pady=2)
         self.picture_sliders = {}
+        self.picture_sliders["zoom"] = self._slider_row(
+            adv, "Zoom", 1, MAX_ZOOM, pic.get("zoom", 1.0), "{:.1f}x",
+            lambda v: app._set_zoom(float(v), *app._zoom[1:]), name="pic-zoom")
+        ctk.CTkLabel(adv, text="Zoom uses only what the webcam sees: it picks out the part with the card. You can "
+                               "also scroll on the camera picture to zoom, drag it to move around, and double-click "
+                               "it to go back to 1x.", **note).pack(fill="x", padx=12, pady=(0, 6))
         for key, label, lo, hi, default, fmt in (
                 ("sharpen", "Sharpen", 0, 100, 0, "{:.0f}"),
                 ("brightness", "Brightness", -100, 100, 0, "{:+.0f}"),
@@ -214,10 +220,21 @@ class SettingsWindow:
         if not self.app.camera.open_driver_settings():
             self.app.set_status("This webcam has no settings window of its own.", "info")
 
+    def show_zoom(self) -> None:
+        """The zoom was changed on the camera picture: move the slider to match."""
+        try:
+            p = (getattr(self, "picture_sliders", None) or {}).get("zoom")
+            if p and self.win.winfo_exists():
+                value = self.app._zoom[0]
+                p["slider"].set(value)
+                p["shown"].configure(text=p["fmt"].format(value))
+        except tk.TclError:
+            pass  # nosec B110 - the window is closing
+
     def _reset_picture(self) -> None:
-        self.app.set_picture(upscale=False, sharpen=0, brightness=0, contrast=100)
+        self.app.set_picture(upscale=False, sharpen=0, brightness=0, contrast=100, zoom=1.0, zoom_x=0.5, zoom_y=0.5)
         self.upscale_var.set(False)
-        for key, value in (("sharpen", 0), ("brightness", 0), ("contrast", 100)):
+        for key, value in (("zoom", 1.0), ("sharpen", 0), ("brightness", 0), ("contrast", 100)):
             p = self.picture_sliders[key]
             p["slider"].set(value)
             p["shown"].configure(text=p["fmt"].format(value))

@@ -19,8 +19,8 @@ from PIL import Image
 
 from . import backups, crashlog, setup_ai, window_icon
 from . import theme as T
-from .camera import (PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, find_card, list_cameras,
-                     phone_url, sharpness, warp_card)
+from .camera import (MAX_ZOOM, PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, clamp_centre,
+                     find_card, list_cameras, phone_url, sharpness, warp_card, zoom_view)
 from .cardview import CardView
 from .collection import CONDITIONS, MAIN_BINDER, Collection
 from .decks import Decks
@@ -80,7 +80,8 @@ class App:
         self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
-        self._tone = None
+        self._tone, self._zoom = None, (1.0, 0.5, 0.5)
+        self.stable = 0
         self._picture_changed()           # Settings → Advanced → Picture
         T.set_accent(self.settings.get("accent", "Purple"))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
@@ -428,6 +429,13 @@ class App:
         self.cam_label = ctk.CTkLabel(cam, text="Starting camera…", text_color=T.MUTED, width=PREVIEW_W,
                                       height=int(PREVIEW_W * 9 / 16), fg_color="#000", corner_radius=12)
         self.cam_label.pack(padx=12, pady=(12, 10))
+        # Settings → Advanced: scroll on the picture to zoom, drag to move, double-click for 1x
+        for seq, fn in (("<MouseWheel>", self._wheel_zoom), ("<Button-4>", self._wheel_zoom),
+                        ("<Button-5>", self._wheel_zoom), ("<ButtonPress-1>", self._drag_start),
+                        ("<B1-Motion>", self._drag), ("<ButtonRelease-1>", self._drag_end),
+                        ("<Double-Button-1>", lambda e: self._set_zoom(1.0, 0.5, 0.5))):
+            self.cam_label.bind(seq, fn)
+        self._drag_from = None
         status = ctk.CTkFrame(cam, fg_color=T.SURFACE, corner_radius=10)
         status.pack(fill="x", padx=12, pady=(0, 12))
         # the last picture that was scanned, small, so you can see what the app saw
@@ -1002,7 +1010,10 @@ class App:
     def _picture_changed(self) -> None:
         pic = self._picture()
         self._tone = tone_table(pic.get("brightness", 0), pic.get("contrast", 100))
+        zoom = min(max(float(pic.get("zoom", 1.0)), 1.0), MAX_ZOOM)
+        self._zoom = (zoom, *clamp_centre(zoom, pic.get("zoom_x", 0.5), pic.get("zoom_y", 0.5)))
         self.recent_crops.clear()
+        self.stable = 0
 
     def _warp(self, frame):
         """The card, straightened, with the picture options from Settings → Advanced."""
@@ -1066,6 +1077,48 @@ class App:
         if hasattr(self.camera, "set_control") and self.camera.is_open():
             self._restore_controls(manual)
         self.stable = 0
+
+    # ---------------------------------------------------------- software zoom
+    def _set_zoom(self, zoom: float, cx: float, cy: float, save: bool = True) -> None:
+        if not self.settings.get("advanced"):
+            return
+        zoom = min(max(zoom, 1.0), MAX_ZOOM)
+        if zoom < 1.05:
+            zoom, cx, cy = 1.0, 0.5, 0.5
+        cx, cy = clamp_centre(zoom, cx, cy)
+        pic = self.settings.setdefault("picture", {})
+        pic.update(zoom=round(zoom, 2), zoom_x=round(cx, 4), zoom_y=round(cy, 4))
+        if save:
+            self._save_settings()
+        self._picture_changed()
+        win = getattr(self, "_settings_window", None)
+        if win is not None:
+            win.show_zoom()
+
+    def _wheel_zoom(self, e) -> None:
+        zoom, cx, cy = self._zoom
+        new = zoom * 1.25 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else zoom / 1.25
+        new = min(max(new, 1.0), MAX_ZOOM)
+        # keep the spot under the mouse where it is
+        w, h = max(e.widget.winfo_width(), 1), max(e.widget.winfo_height(), 1)
+        fx, fy = min(max(e.x / w, 0.0), 1.0), min(max(e.y / h, 0.0), 1.0)
+        px, py = cx + (fx - 0.5) / zoom, cy + (fy - 0.5) / zoom
+        self._set_zoom(new, px - (fx - 0.5) / new, py - (fy - 0.5) / new)
+
+    def _drag_start(self, e) -> None:
+        self._drag_from = (e.x, e.y, *self._zoom) if self._zoom[0] > 1 else None
+
+    def _drag(self, e) -> None:
+        if self._drag_from is None:
+            return
+        x0, y0, zoom, cx, cy = self._drag_from
+        w, h = max(e.widget.winfo_width(), 1), max(e.widget.winfo_height(), 1)
+        self._set_zoom(zoom, cx - (e.x - x0) / w / zoom, cy - (e.y - y0) / h / zoom, save=False)
+
+    def _drag_end(self, e) -> None:
+        if self._drag_from is not None:
+            self._drag_from = None
+            self._save_settings()
 
     def set_picture(self, **changes) -> None:
         self.settings.setdefault("picture", {}).update(changes)
@@ -1189,7 +1242,7 @@ class App:
             frame = self.camera.read() if self.camera.is_open() else None
             self._watch_feed(frame)
             if frame is not None:
-                frame = adjust(frame, self._tone)          # Settings → Advanced → Picture
+                frame = adjust(zoom_view(frame, *self._zoom), self._tone)   # Settings → Advanced → Picture
                 self.last_frame = frame
                 h, w = frame.shape[:2]
                 scale = PREVIEW_W / w
@@ -1200,6 +1253,11 @@ class App:
                 if corners is not None:
                     color = (36, 165, 245) if self.busy else (255, 92, 124)  # BGR: amber / accent
                     cv2.polylines(view, [corners.astype(int)], True, color, 3, cv2.LINE_AA)
+                if self._zoom[0] > 1:
+                    label = f"{self._zoom[0]:.1f}x"
+                    cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+                    cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
+                                cv2.LINE_AA)
                 img = T.rounded(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)), 12)
                 self._set_image(self.cam_label, "cam", img)
                 if self.tuner is not None:

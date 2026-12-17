@@ -197,6 +197,29 @@ def warp_card(frame: np.ndarray, corners: np.ndarray, upscale: bool = False) -> 
                                flags=cv2.INTER_LANCZOS4 if upscale else cv2.INTER_LINEAR)
 
 
+MAX_ZOOM = 4.0
+
+
+def zoom_view(frame: np.ndarray, zoom: float = 1.0, cx: float = 0.5, cy: float = 0.5) -> np.ndarray:
+    """Software zoom: the part of the picture around (cx, cy) (0..1 across and down), 1/zoom of
+    its width and height. Only what the webcam really sees is used: nothing is made up, and the
+    card is still straightened from these pixels at full detail."""
+    zoom = min(max(float(zoom), 1.0), MAX_ZOOM)
+    if zoom <= 1.0:
+        return frame
+    h, w = frame.shape[:2]
+    cw, ch = max(int(round(w / zoom)), 2), max(int(round(h / zoom)), 2)
+    x = int(round(min(max(cx * w - cw / 2, 0), w - cw)))
+    y = int(round(min(max(cy * h - ch / 2, 0), h - ch)))
+    return frame[y:y + ch, x:x + cw]
+
+
+def clamp_centre(zoom: float, cx: float, cy: float) -> tuple[float, float]:
+    """Keep the zoomed view's centre where the whole view stays inside the picture."""
+    half = 0.5 / max(zoom, 1.0)
+    return min(max(cx, half), 1 - half), min(max(cy, half), 1 - half)
+
+
 def sharpness(img: np.ndarray) -> float:
     """Variance of the Laplacian: low values mean a blurry image."""
     return float(cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())

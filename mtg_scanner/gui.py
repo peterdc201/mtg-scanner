@@ -47,6 +47,12 @@ MAX_AUTO_RESTARTS = 3    # automatic restarts in a row before it waits for the R
 MIN_SHARPNESS = 15.0      # below this the card is probably moving...
 SHARP_SHARE = 0.7         # ...or below this share of how sharp this webcam's cards usually are, if that's less
 SETTLED_SECONDS = 1.2     # held still this long: scan even if the webcam is just soft
+# Live recognition: with the picture index, frames straight from the camera are matched over and
+# over (about 0.2 s each) from the moment a card shows. One very clear match, or two frames in a row
+# that agree, and that's the card: no holding still, no waiting. Only if that hasn't worked after
+# LIVE_SECONDS is the card read the full way (combined frames, Scryfall's big pictures, the AI).
+LIVE_FRAMES = 2           # the card outline seen this many frames: start matching
+LIVE_SECONDS = 1.0
 SWAP_DISTANCE = 30        # picture fingerprints this far apart: maybe a different card was slid on top...
 SAME_CARD_POINTS = 50     # ...unless this many points still match (the same card's foil sheen moved, say)
 MAX_FAILS_IN_PLACE = 2    # failed reads in a row without the card being lifted: stop reading by itself
@@ -75,6 +81,10 @@ class App:
         self._good_sharpness: collections.deque = collections.deque(maxlen=10)   # of cards read well
         self._scan_sharpness: float | None = None
         self._card_since = 0.0
+        self._live_busy = False              # a live match is running
+        self._live_gen = 0                   # which card placement the live matches are for
+        self._live_votes: list = []          # this placement's recent live matches
+        self._index_cards = (0.0, 0)         # (when counted, cards in the picture index)
         self.decks = Decks(self.collection)
         self.tagger = Tagger(self.collection, self.scryfall)
         self._stop = threading.Event()
@@ -1368,6 +1378,8 @@ class App:
         if self.stable == 1:
             self.recent_crops.clear()
             self._card_since = time.monotonic()
+            self._live_gen += 1
+            self._live_votes = []
         if not self.busy and not self.waiting_for_removal:
             # keep the last few pictures of the card: they're combined into one cleaner picture
             self.recent_crops.append(self._warp(frame))
@@ -1387,15 +1399,61 @@ class App:
             d = bin(fp[0] ^ self._scan_fp[0]).count("1") + bin(fp[1] ^ self._scan_fp[1]).count("1")
             if d > SWAP_DISTANCE or time.time() - self._swap_checked > SWAP_CHECK_EVERY:
                 self._check_swap(crop, fp)
+        live = self._index_size() > 0
+        if (live and self.auto_scan.get() and not self.busy and not self.waiting_for_removal
+                and not self._live_busy and self._fails_in_place < MAX_FAILS_IN_PLACE
+                and self.stable >= LIVE_FRAMES):
+            self._live_busy = True
+            crop = self.recent_crops[-1] if self.recent_crops else self._warp(frame)
+            try:
+                threading.Thread(target=self._live_worker, args=(crop, self._live_gen), name="live",
+                                 daemon=True).start()
+            except Exception:                # (out of threads: the full read still happens)
+                self._live_busy = False
         if (self.auto_scan.get() and not self.busy and not self.waiting_for_removal
                 and self._fails_in_place < MAX_FAILS_IN_PLACE and self.stable >= STABLE_FRAMES
-                and self.stable % 2 == 0 and self._can_recognise()):
+                and self.stable % 2 == 0 and self._can_recognise()
+                and (not live or time.monotonic() - self._card_since >= LIVE_SECONDS)):
             crops = list(self.recent_crops) or [self._warp(frame)]
             sharp = sharpness(crops[-1])
             if sharp >= self._sharp_enough() or time.monotonic() - self._card_since >= SETTLED_SECONDS:
                 self.waiting_for_removal = True
                 self._scan_sharpness = sharp
                 self._start_scan(crops, auto=True)    # (combined into one picture in the background)
+
+    def _index_size(self) -> int:
+        """Cards in the picture index (counted every few seconds, not every frame)."""
+        when, n = self._index_cards
+        if time.monotonic() - when > 5:
+            try:
+                n = self.visual_index.count()
+            except Exception:
+                n = 0
+            self._index_cards = (time.monotonic(), n)
+        return n
+
+    def _live_worker(self, crop, gen: int) -> None:
+        try:
+            found = self.recognizer.quick(crop)
+        except Exception:
+            crashlog.write("live recognition", *sys.exc_info())
+            found = None
+        self.results.put(("live", (gen, found, crop)))
+
+    def _live_result(self, gen: int, found, crop) -> None:
+        """A live match came back: one very clear match, or two of the last three frames agreeing,
+        and that's the card."""
+        if (gen != self._live_gen or found is None or self.busy or self.waiting_for_removal
+                or not self.auto_scan.get() or self.last_corners is None):
+            return
+        match, clear = found
+        agree = [m for m in self._live_votes[-2:] if m.name.lower() == match.name.lower()]
+        self._live_votes.append(match)
+        if clear or agree:
+            best = max(agree + [match], key=lambda m: m.points)
+            self.waiting_for_removal = True
+            self._scan_sharpness = None
+            self._start_scan(crop, auto=True, match=best)
 
     def _sharp_enough(self) -> float:
         """How sharp the card's picture must be to read it before SETTLED_SECONDS: sharp enough not
@@ -1492,7 +1550,7 @@ class App:
         self._scan_sharpness = None
         self._start_scan(img, auto=False)
 
-    def _start_scan(self, img, auto: bool = False) -> None:
+    def _start_scan(self, img, auto: bool = False, match=None) -> None:
         """img: the card's picture, or several pictures of it (the last few frames), which are
         combined into one cleaner picture in the background."""
         self.busy = True
@@ -1518,25 +1576,26 @@ class App:
         self._scan_id += 1
         self._scan_started = time.monotonic()
         try:
-            threading.Thread(target=self._scan_worker, args=(crops or img, skip_same, self._scan_id),
+            threading.Thread(target=self._scan_worker, args=(crops or img, skip_same, self._scan_id, match),
                              name="scan", daemon=True).start()
         except Exception:                                # (e.g. the PC has run out of threads)
             crashlog.write("scan", *sys.exc_info())
             self.busy = False
             self.set_status("Couldn't start reading the card. Press Scan now to try again.", "error")
 
-    def _scan_worker(self, img, skip_same: dict | None, scan_id: int) -> None:
+    def _scan_worker(self, img, skip_same: dict | None, scan_id: int, match=None) -> None:
         """Read the card in the background. Whatever happens, it reports back, so the scanner
         is never left waiting for it."""
         def post(kind, payload):
             self.results.put((kind, payload, scan_id))
         try:
-            self._read_card(img, skip_same, post)
+            self._read_card(img, skip_same, post, match)
         except BaseException as e:                       # (anything the reader didn't expect)
             crashlog.write("scan", *sys.exc_info())
             post("error", (f"Reading the card failed ({type(e).__name__}). Press Scan now to try again.", None))
 
-    def _read_card(self, img, skip_same: dict | None, post) -> None:
+    def _read_card(self, img, skip_same: dict | None, post, match=None) -> None:
+        """match: the card live recognition found (then only the details are left to work out)."""
         if isinstance(img, list):
             img = best_of(img) if len(img) > 1 else img[0]
         try:
@@ -1553,7 +1612,8 @@ class App:
         if skip_same is not None:
             post("reading", None)
         try:
-            result = self.recognizer.identify(img, self.ai_for_scanning())
+            result = self.recognizer.finish(img, match, self.ai_for_scanning()) if match is not None \
+                else self.recognizer.identify(img, self.ai_for_scanning())
             post("card", (result.card, result.reading, points))   # (its picture loads in the background)
         except NotRecognised as e:
             post("error", (str(e) + ("" if self.visual_index.count() else
@@ -1577,6 +1637,10 @@ class App:
                 kind, payload, *scan_id = self.results.get_nowait()
                 if scan_id and scan_id[0] != self._scan_id:
                     continue                       # a read that was given up on finished after all
+                if kind == "live":                 # not a scan (yet): a live match
+                    self._live_busy = False
+                    self._live_result(*payload)
+                    continue
                 if kind == "swap":                 # not a scan: the "different card?" check
                     self._swap_found(*payload)
                     continue

@@ -10,7 +10,7 @@ Scan Magic: The Gathering cards with a webcam. An AI vision model **running on y
 
 1. **Find the card.** OpenCV looks in each webcam frame for a card-shaped rectangle (63×88 mm), draws a green outline round it, and straightens it.
 2. **Clean up the picture.** The last few frames are lined up and averaged (this removes webcam noise), then colour cast, contrast and sharpness are corrected.
-3. **Recognise it by its picture.** The photo is compared with a picture index of every Magic card (see *Picture matching* below). If one card clearly matches, that's the answer: no text needs to be readable.
+3. **Recognise it by its picture.** The camera's picture is compared with a picture index of every Magic card (see *Picture matching* below), live, several times a second. If one card clearly matches, that's the answer: no text needs to be readable.
 4. **Otherwise, read it.** The vision model running locally in Ollama reads the name, set and number. The picture then confirms the answer and picks the right printing, or overrules a misread when it clearly shows a different card. Tesseract OCR (title only) and Claude's cloud API are optional alternatives.
 5. **Add it.** Press Enter, or turn on *Auto-add confident matches* to scan a stack without touching the keyboard.
 
@@ -313,7 +313,8 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 
 ### Faster scanning
 - **Download the picture index** (*Picture matching* on the Scan tab, once). Cards it recognises by their picture don't need the AI at all, which takes a fraction of a second instead of several.
-- A card is read as soon as it lies still under the camera, about a third of a second after it's put down. A soft, cheap webcam is never as sharp as a good one: after the first few cards, the app learns how sharp yours usually is, and doesn't wait for more than that. (At most it waits 1.2 seconds.)
+- **Live recognition** (with the picture index): from the moment a card shows under the camera, the camera's picture is matched against the index over and over, about 0.15 seconds a look. One very clear match, or two looks that agree, and that's the card, usually about half a second after you put it down. You don't need to hold it still. In our tests on 360 single webcam frames of real cards, 314 were clear in one look, 34 needed a second, 12 weren't sure, and none named a wrong card.
+- If live recognition isn't sure after a second (a glare spot, a card the index doesn't have yet), the card is read the full way: the last few frames are combined into a cleaner picture, Scryfall's bigger pictures are checked, and then the AI is asked. That waits until the card is still. A soft, cheap webcam is never as sharp as a good one: after the first few cards, the app learns how sharp yours usually is, and doesn't wait for more than that. (At most it waits 1.2 seconds.)
 - The local AI stays loaded for 30 minutes after a scan, and it starts loading as soon as the app opens. So only the very first card after a long break waits for it.
 - On a PC without a strong graphics card, the **Faster** model in *Set up local AI* (Qwen3-VL 4B) reads cards about twice as fast as the default, a little less accurately.
 

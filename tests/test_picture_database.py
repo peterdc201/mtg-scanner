@@ -150,3 +150,22 @@ def test_building_the_index_keeps_the_pictures(tmp_path):
     IndexBuilder(idx, Scryfall()).run(lambda done, total: None, threading.Event())
     assert idx.count() == 3 and idx.picture_count() == 3 and not idx.needs_pictures()
     assert idx.meta("complete")
+
+
+def test_foil_detection_can_be_switched_off(tmp_path):
+    """Off: the scan never turns Foil on by itself (not the sheen check, not the AI); a printing
+    only ever made in foil is still a foil."""
+    from mtg_scanner.identify import CardReading
+    from test_matching import PictureOnly
+    path = tmp_path / "card.png"
+    cv2.imwrite(str(path), CARDS[4])
+    rec = R.Recognizer(PictureOnly(path), None)
+    rec.detect_foil = False
+    shiny = webcam(CARDS[4], np.random.default_rng(4), glare=1, foil=0.4)
+    match = R.Match(80, "id4:0", "id4", "Card 4", "u")
+    card = {"id": "id4", "name": "Card 4", "finishes": ["nonfoil", "foil"]}
+    reading = CardReading(name="Card 4", foil=True, confidence="high")
+    out = rec._foil(shiny, R.Result(card, reading, "picture", 80), match).reading
+    assert out.foil is False and out.confidence == "high"          # (not marked "please check" either)
+    only_foil = {"id": "id4", "name": "Card 4", "finishes": ["foil"]}
+    assert rec._foil(shiny, R.Result(only_foil, CardReading(name="Card 4"), "picture", 80), match).reading.foil

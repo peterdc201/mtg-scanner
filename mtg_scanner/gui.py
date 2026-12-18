@@ -80,6 +80,7 @@ class App:
         self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
+        self.recognizer.detect_foil = bool(self.settings.get("detect_foil", True))
         self._tone, self._zoom = None, (1.0, 0.5, 0.5)
         self.stable = 0
         self._picture_changed()           # Settings → Advanced → Picture
@@ -338,7 +339,7 @@ class App:
 
     def _warm_up_reader(self) -> None:
         """Load the local AI into memory in the background, so the first card is read without waiting."""
-        if hasattr(self.reader, "warm_up"):
+        if hasattr(self.reader, "warm_up") and self.settings.get("use_ai", True):
             threading.Thread(target=self.reader.warm_up, daemon=True).start()
 
     def reload_reader(self, model: str | None = None, offer_setup: bool = False) -> bool:
@@ -1438,16 +1439,35 @@ class App:
         else:
             self._scan_fp = fp[:2]                  # the same card: compare with how it looks now
 
+    def ai_for_scanning(self):
+        """The AI reader, unless AI scanning is switched off in Settings (picture matching only)."""
+        return self.reader if self.settings.get("use_ai", True) else None
+
+    def set_use_ai(self, on: bool) -> None:
+        self.settings["use_ai"] = bool(on)
+        self._save_settings()
+        if on and hasattr(self.reader, "warm_up"):
+            threading.Thread(target=self.reader.warm_up, daemon=True).start()
+        self.set_status("AI scanning is on: when the picture can't tell, the AI reads the card." if on else
+                        "AI scanning is off: cards are recognised by picture matching only.", "ok")
+
+    def set_detect_foil(self, on: bool) -> None:
+        self.settings["detect_foil"] = bool(on)
+        self._save_settings()
+        self.recognizer.detect_foil = bool(on)
+
     def _can_recognise(self) -> bool:
-        return self.reader is not None or self.visual_index.count() > 0
+        return self.ai_for_scanning() is not None or self.visual_index.count() > 0
 
     def scan_now(self) -> None:
         if self.busy or self.last_frame is None:
             return
         if not self._can_recognise():
             messagebox.showinfo("Can't recognise cards yet",
-                                "Set up the local AI or download the picture index first, "
-                                "or use 'Add by name…'.")
+                                "Download the picture index first (the Picture matching box on the Scan tab)"
+                                + (", or turn AI scanning back on in Settings" if self.reader is not None
+                                   and not self.settings.get("use_ai", True) else ", or set up the local AI")
+                                + ", or use 'Add by name…'.")
             return
         if self.last_corners is not None:
             img = best_of(list(self.recent_crops)) if self.recent_crops else \
@@ -1512,7 +1532,7 @@ class App:
         if skip_same is not None:
             post("reading", None)
         try:
-            result = self.recognizer.identify(img, self.reader)
+            result = self.recognizer.identify(img, self.ai_for_scanning())
             try:
                 self.scryfall.image_path(result.card)  # warm the image cache off the UI thread
             except Exception:  # nosec B110 - the picture loads later; the card was still found

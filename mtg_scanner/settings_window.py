@@ -1,4 +1,4 @@
-"""The Settings window: button colour, sounds, prices, and (once "Show advanced settings" is
+"""The Settings window: button colour, scanning (sounds, AI, foil detection), prices, and (once "Show advanced settings" is
 ticked) the webcam's own controls and picture options for cheaper webcams."""
 from __future__ import annotations
 
@@ -42,6 +42,18 @@ class SettingsWindow:
                  lambda: app.set_sounds(self.sound_var.get())).pack(anchor="w")
         ctk.CTkLabel(body, text="Rising notes: added · one note: found · falling notes: check it · buzz: not "
                                 "recognised", font=T.F(11), text_color=T.MUTED, anchor="w").pack(fill="x", pady=(4, 0))
+        self.ai_var = tk.BooleanVar(value=app.settings.get("use_ai", True))
+        T.switch(body, "Use the AI when the picture can't tell", self.ai_var,
+                 lambda: app.set_use_ai(self.ai_var.get())).pack(anchor="w", pady=(12, 0))
+        ctk.CTkLabel(body, text="Off: cards are recognised by picture matching only (needs the picture index). "
+                                "Cards it can't match are left for you to add by name.",
+                     font=T.F(11), text_color=T.MUTED, anchor="w", wraplength=520, justify="left").pack(fill="x", pady=(4, 0))
+        self.foil_var = tk.BooleanVar(value=app.settings.get("detect_foil", True))
+        T.switch(body, "Detect foils automatically", self.foil_var,
+                 lambda: app.set_detect_foil(self.foil_var.get())).pack(anchor="w", pady=(12, 0))
+        ctk.CTkLabel(body, text="Off: the scan never turns Foil on by itself; you set it with the Foil switch. "
+                                "(Printings only ever made in foil are still marked foil.)",
+                     font=T.F(11), text_color=T.MUTED, anchor="w", wraplength=520, justify="left").pack(fill="x", pady=(4, 0))
 
         T.section(body, "Prices").pack(anchor="w", pady=(20, 6))
         self.daily_var = tk.BooleanVar(value=app.settings.get("daily_prices", True))

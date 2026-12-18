@@ -65,6 +65,7 @@ class Recognizer:
         self.scryfall = scryfall
         self.index = index
         self.points = PointMatcher()
+        self.detect_foil = True      # off (Settings): Foil is never switched on by the scan itself
 
     # -------------------------------------------------------------- helpers
     def _local(self, candidates) -> dict:
@@ -213,6 +214,9 @@ class Recognizer:
             return result
         if finishes and "nonfoil" not in finishes:
             reading.foil = True                   # only made in foil
+            return result
+        if not self.detect_foil:
+            reading.foil = False                  # foil detection is off: you decide with the Foil switch
             return result
         if match is None:
             return result                         # no picture to check: the AI's word stands

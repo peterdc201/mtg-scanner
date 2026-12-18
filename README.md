@@ -137,6 +137,8 @@ Click **⚙** at the top (next to the tabs):
 
 - **Button colour:** pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
 - **Scan sounds:** a short sound for each scan. Rising notes: added. One note: found. Falling notes: please check it. Low buzz: not recognised. On by default.
+- **Use the AI when the picture can't tell:** on by default. Switch it off to recognise cards by picture matching only (it needs the picture index; see *Picture matching*). Cards the picture can't match are then reported as not recognised, so you can add them with *Add by name…*. The AI isn't loaded in the background while it's off.
+- **Detect foils automatically:** on by default. Switch it off and the scan never turns *Foil* on by itself (neither the picture's sheen check nor the AI): you decide with the *Foil* switch. Printings that were only ever made in foil are still marked foil, from Scryfall's card data.
 - **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
 - **Show advanced settings:** off by default. Tick it to get controls for cheaper webcams, picture upscaling and zoom (see below). Untick it and everything goes back to how the app normally works; your choices are kept for next time.
 
@@ -344,7 +346,7 @@ mtg_scanner/
   updater.py     checks GitHub, downloads new versions (ready-made program or code)
   crashlog.py, backups.py           error.log, daily collection backups
   update_window.py  the ⟳ button and the App updates window
-  settings_window.py  the ⚙ Settings window (colour, sounds, daily prices)
+  settings_window.py  the ⚙ Settings window (colour, scanning: sounds, AI, foils; daily prices)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
   scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger

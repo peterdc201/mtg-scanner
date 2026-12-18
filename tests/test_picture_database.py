@@ -169,3 +169,25 @@ def test_foil_detection_can_be_switched_off(tmp_path):
     assert out.foil is False and out.confidence == "high"          # (not marked "please check" either)
     only_foil = {"id": "id4", "name": "Card 4", "finishes": ["foil"]}
     assert rec._foil(shiny, R.Result(only_foil, CardReading(name="Card 4"), "picture", 80), match).reading.foil
+
+
+def test_a_clear_card_is_found_without_checking_every_candidate(index):
+    """Closest first, a few at a time: once one stands out clearly the rest aren't checked, and
+    the card's details are looked up once (while the pictures are compared), then remembered."""
+    class Counting(Offline):
+        looked_up = 0
+
+        def by_id(self, sid):
+            Counting.looked_up += 1
+            return super().by_id(sid)
+    rec = R.Recognizer(Counting(), index)
+    checked = []
+    rank = rec._rank_local
+    rec._rank_local = lambda p, cands, ways=(0, 1): (checked.append(len(cands)), rank(p, cands, ways))[1]
+    for seed in (1, 2):
+        checked.clear()
+        result = rec.identify(photo(12, seed=seed, height=450))
+        assert result.card["name"] == "Card 12" and result.reading.confidence == "high"
+        assert result.points >= R.STOP_POINTS
+        assert sum(checked) < N, f"checked {sum(checked)} of {N} candidates"
+    assert Counting.looked_up <= 2        # (the closest guess, looked up early, may be another printing)

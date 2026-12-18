@@ -440,11 +440,21 @@ class PointMatcher:
     """Counts how many distinctive points of two card pictures line up."""
 
     def __init__(self):
-        self.orb = cv2.ORB_create(nfeatures=1500, scaleFactor=1.2, nlevels=8, fastThreshold=10)
-        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING)
-        self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        self._own = threading.local()      # OpenCV's ORB and CLAHE objects aren't thread-safe: one set per thread
         self._cache: dict[str, tuple] = {}
         self._lock = threading.Lock()
+
+    def _tools(self):
+        t = self._own
+        if not hasattr(t, "orb"):
+            t.orb = cv2.ORB_create(nfeatures=1500, scaleFactor=1.2, nlevels=8, fastThreshold=10)
+            t.bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+            t.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        return t
+
+    @property
+    def bf(self):
+        return self._tools().bf
 
     def features(self, img: np.ndarray, key: str | None = None, scale: int = 1):
         """Distinctive points of a card picture, in MATCH_W x MATCH_H coordinates. scale=2 finds them
@@ -453,14 +463,14 @@ class PointMatcher:
             return self._cache[key]
         size = (MATCH_W // scale, MATCH_H // scale)
         gray = cv2.cvtColor(cv2.resize(img, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-        gray = self.clahe.apply(gray)
-        with self._lock:      # ORB objects aren't thread-safe
-            kp, des = self.orb.detectAndCompute(gray, None)
+        tools = self._tools()
+        kp, des = tools.orb.detectAndCompute(tools.clahe.apply(gray), None)
         feats = (np.float32([p.pt for p in kp]) * scale if kp else np.zeros((0, 2), np.float32), des)
         if key:
-            if len(self._cache) > 1000:          # (about 60 MB)
-                self._cache.clear()
-            self._cache[key] = feats
+            with self._lock:
+                if len(self._cache) > 1000:          # (about 60 MB)
+                    self._cache.clear()
+                self._cache[key] = feats
         return feats
 
     def inliers(self, a, b) -> int:

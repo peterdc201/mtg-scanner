@@ -2,9 +2,10 @@
 
 1. Picture first: the photo's fingerprint picks likely cards from the picture index (the
    database of every card downloaded from Scryfall), and point matching checks them against
-   the cards' pictures kept on this PC. A clear winner is accepted straight away: no text needs
-   to be readable, nothing is downloaded, and it's much faster than the AI. If it's not quite
-   clear, the closest few are checked against Scryfall's bigger pictures.
+   the cards' pictures kept on this PC, closest first, several at once. As soon as one stands
+   out clearly, the rest aren't checked: that takes a fraction of a second, no text needs to be
+   readable, and the card's details are fetched from Scryfall while the pictures are compared.
+   If it's not quite clear, the closest few are checked against Scryfall's bigger pictures.
 2. Otherwise the AI reads the card. Its answer (and every printing of that card) joins
    the candidates, and point matching decides:
    - it confirms the AI and picks the right printing (art and frame differ between sets),
@@ -13,7 +14,10 @@
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+import copy
+import os
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
@@ -27,8 +31,10 @@ SURE_POINTS = 25         # this many matching points, well clear of the runner-u
 CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up's points
 MIN_POINTS = 12          # fewer than this: the picture says nothing useful
 FOIL_SCORE = 0.04          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
-FOREIGN_TEXT_SHARE = 0.12   # under this share of the matching points in the text box: other language?
+FOREIGN_TEXT_SHARE = 0.10   # under this share of the matching points in the text box: other language?
 SHORTLIST = 40           # cards the fingerprint picks, checked against their pictures on this PC
+BATCH = 4                # ...this many at a time, closest first
+STOP_POINTS = 60         # one this strong, well clear of the others checked: the rest aren't checked
 FURTHER = 200            # if none of those matches at all, the next ones too (in SHORTLIST batches), up to this
 CONFIRM = 6              # of those, the closest few checked against the big pictures if it isn't clear
 
@@ -66,22 +72,76 @@ class Recognizer:
         self.index = index
         self.points = PointMatcher()
         self.detect_foil = True      # off (Settings): Foil is never switched on by the scan itself
+        # several pictures are compared at once (one core is left for the window and the camera)
+        self._pool = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1)),
+                                        thread_name_prefix="match")
+        self._net = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fetch")
+        self._ahead: dict[str, Future] = {}          # downloads started early, while the pictures are compared
+        self._cards: OrderedDict[str, dict] = OrderedDict()   # cards looked up this session
+
+    # ------------------------------------------------------------ Scryfall
+    def _prefetch(self, candidate) -> None:
+        """Start looking up the closest candidate (and its picture, for the foil check) right away:
+        it's nearly always the card, and then nothing is left to wait for when the match is clear."""
+        self._ahead = {}
+        if candidate is None:
+            return
+        try:
+            if candidate.scryfall_id not in self._cards:
+                self._ahead["card:" + candidate.scryfall_id] = self._net.submit(self.scryfall.by_id,
+                                                                               candidate.scryfall_id)
+            if self.detect_foil and hasattr(self.scryfall, "image_path_for_url") and candidate.normal_url:
+                self._ahead["img:" + candidate.normal_url] = self._net.submit(self.scryfall.image_path_for_url,
+                                                                             candidate.normal_url)
+        except RuntimeError:                  # (shutting down)
+            pass
+
+    def _card(self, scryfall_id: str) -> dict | None:
+        """The card's details from Scryfall (from the early lookup, or this session's, if there is one)."""
+        if scryfall_id in self._cards:
+            self._cards.move_to_end(scryfall_id)
+            return copy.deepcopy(self._cards[scryfall_id])     # (whoever gets it may change it)
+        card = None
+        early = self._ahead.pop("card:" + scryfall_id, None)
+        if early is not None:
+            try:
+                card = early.result(timeout=40)
+            except Exception:
+                card = None                   # asked again below (and that one may say why it failed)
+        if card is None:
+            card = self.scryfall.by_id(scryfall_id)
+        if card:
+            self._cards[scryfall_id] = copy.deepcopy(card)
+            while len(self._cards) > 300:
+                self._cards.popitem(last=False)
+        return card
+
+    def _picture_ready(self, url: str) -> None:
+        """Wait for a picture whose download was started early (so it isn't downloaded twice)."""
+        early = self._ahead.get("img:" + url)
+        if early is not None:
+            try:
+                early.result(timeout=30)
+            except Exception:  # nosec B110 - it's tried again by whoever needs it
+                pass
 
     # -------------------------------------------------------------- helpers
     def _local(self, candidates) -> dict:
         """Features of the candidates' small pictures kept on this PC. Ones an older index doesn't
         have yet are downloaded (small: a few KB each) and kept."""
         out, missing = {}, []
-        for c in candidates:
+
+        def kept(c):
             cached = self.points._cache.get("s:" + c.key)
             if cached is not None:
-                out[c.key] = cached
-                continue
+                return c, cached
             img = self.index.picture(c.key)
-            if img is None:
+            return c, (None if img is None else self.points.features(img, "s:" + c.key, scale=2))
+        for c, feats in self._pool.map(kept, candidates):
+            if feats is None:
                 missing.append(c)
             else:
-                out[c.key] = self.points.features(img, "s:" + c.key, scale=2)
+                out[c.key] = feats
         if missing:
             session = getattr(self.scryfall, "session", None)
 
@@ -105,16 +165,22 @@ class Recognizer:
                             out[c.key] = self.points.features(kept, "s:" + c.key, scale=2)
         return out
 
-    def _rank_local(self, photo, candidates) -> list[Match]:
-        """Point-match the photo against the candidates' pictures kept on this PC."""
+    def _rank_local(self, photo, candidates, ways=(0, 1)) -> tuple[list[Match], int | None]:
+        """Point-match the photo against the candidates' pictures kept on this PC, several at once.
+        ways: which way up to try the photo (0 = as it is, 1 = upside down). Also says which way up
+        the best one matched, if it matched well."""
         refs = self._local(candidates)
-        out = []
-        for c in candidates:
+
+        def one(c):
             ref = refs.get(c.key)
-            if ref is not None:
-                n = max(self.points.inliers(photo[0], ref), self.points.inliers(photo[1], ref))
-                out.append(Match(n, c.key, c.scryfall_id, c.name, c.normal_url))
-        return sorted(out, key=lambda m: -m.points)
+            if ref is None:
+                return None
+            n = [self.points.inliers(photo[w], ref) for w in ways]
+            i = int(np.argmax(n))
+            return Match(n[i], c.key, c.scryfall_id, c.name, c.normal_url), ways[i]
+        found = sorted((r for r in self._pool.map(one, candidates) if r), key=lambda r: -r[0].points)
+        way = found[0][1] if found and found[0][0].points >= SURE_POINTS else None
+        return [m for m, _ in found], way
 
     def _reference(self, key: str, url: str):
         path = self.scryfall.image_path_for_url(url)
@@ -154,6 +220,11 @@ class Recognizer:
         """Points of the best candidate that is a different card (other printings don't count)."""
         return next((m.points for m in ranked[1:] if m.name.lower() != best.name.lower()), 0)
 
+    def _clear(self, ranked: list[Match]) -> bool:
+        """So clear that the other candidates needn't be checked."""
+        return bool(ranked) and ranked[0].points >= STOP_POINTS and \
+            ranked[0].points >= CLEAR_RATIO * max(self._runner_up(ranked, ranked[0]), 1)
+
     def _sure(self, ranked: list[Match]) -> bool:
         if not ranked or ranked[0].points < SURE_POINTS:
             return False
@@ -180,7 +251,8 @@ class Recognizer:
 
     def _text_differs(self, photo, best: Match) -> bool:
         """Art matches but the rules text doesn't: probably printed in another language."""
-        ref = self._reference(best.key, best.normal_url)
+        # (against the picture kept on this PC: nothing to download, and the threshold was set with those)
+        ref = self._local([best]).get(best.key) if self.index is not None else None
         if ref is None:
             return False
         n, text = max(self.points.text_match(photo[0], ref), self.points.text_match(photo[1], ref))
@@ -222,8 +294,11 @@ class Recognizer:
             return result                         # no picture to check: the AI's word stands
         try:
             # compare with the printing's own picture: other languages are scanned with other colours
-            path = self.scryfall.image_path(card) if card.get("lang", "en") != "en" \
-                else self.scryfall.image_path_for_url(match.normal_url)
+            if card.get("lang", "en") != "en":
+                path = self.scryfall.image_path(card)
+            else:
+                self._picture_ready(match.normal_url)
+                path = self.scryfall.image_path_for_url(match.normal_url)
             ref = cv2.imread(str(path)) if path else None
             score = self.points.foil_score(img, ref) if ref is not None else None
         except Exception:
@@ -245,7 +320,7 @@ class Recognizer:
     # ----------------------------------------------------------------- main
     def identify(self, img: np.ndarray, reader=None) -> Result:
         img = enhance(img)
-        photo = (self.points.features(img), self.points.features(cv2.rotate(img, cv2.ROTATE_180)))
+        photo = tuple(self._pool.map(self.points.features, (img, cv2.rotate(img, cv2.ROTATE_180))))
 
         # 1. by picture alone: the cards the fingerprint points to, checked against their pictures on
         #    this PC; if that isn't clear, the closest few against Scryfall's big pictures
@@ -253,15 +328,20 @@ class Recognizer:
         ranked: list[Match] = []
         if self.index is not None and self.index.count():
             further = self.index.search(img, k=FURTHER)
-            candidates = further[:SHORTLIST]
-            ranked = self._rank_local(photo, candidates)
-            start = SHORTLIST
-            while start < len(further) and (not ranked or ranked[0].points < MIN_POINTS):
-                # nothing matched: the card's fingerprint was further down the list (glare, a dark corner)
-                batch = further[start:start + SHORTLIST]
-                candidates += batch
-                ranked = sorted(ranked + self._rank_local(photo, batch), key=lambda m: -m.points)
-                start += SHORTLIST
+            self._prefetch(further[0] if further else None)
+            checked, ways = 0, (0, 1)
+            while checked < len(further) and not self._clear(ranked):
+                if checked >= SHORTLIST and ranked and ranked[0].points >= MIN_POINTS:
+                    break
+                # closest first, a few at a time; if none of the shortlist matches at all, the card's
+                # fingerprint was further down the list (glare, a dark corner): the next ones too
+                batch = further[checked:checked + (BATCH if checked < SHORTLIST else SHORTLIST)]
+                checked += len(batch)
+                found, way = self._rank_local(photo, batch, ways)
+                ranked = sorted(ranked + found, key=lambda m: -m.points)
+                if way is not None:
+                    ways = (way,)             # it's this way up: the rest needn't be tried both ways
+            candidates = further[:checked]
             if not self._sure(ranked):
                 closest = [m.key for m in ranked[:CONFIRM]] or [c.key for c in candidates[:CONFIRM]]
                 by_key = {c.key: c for c in candidates}
@@ -269,7 +349,7 @@ class Recognizer:
                 ranked = self._rank(photo, pool) or ranked
         if self._sure(ranked):
             best = ranked[0]
-            card = self.scryfall.by_id(best.scryfall_id)
+            card = self._card(best.scryfall_id)
             if card:
                 reading = CardReading(name=card["name"], set_code=card.get("set"),
                                       collector_number=card.get("collector_number"), confidence="high",
@@ -303,7 +383,7 @@ class Recognizer:
             if ai_best and ai_best.points >= MIN_POINTS and ai_best.points >= 1.3 * max(other, 1):
                 # the picture agrees with the AI: use the printing that looks most alike
                 card = ai_card if ai_best.scryfall_id == ai_card["id"] else \
-                    (self.scryfall.by_id(ai_best.scryfall_id) or ai_card)
+                    (self._card(ai_best.scryfall_id) or ai_card)
                 sure = ai_best.points >= SURE_POINTS and ai_best.points >= CLEAR_RATIO * max(other, 1)
                 reading.confidence = "high" if sure else "medium"
                 reading.notes = f"Read by AI, confirmed by picture ({ai_best.points} matching points)"
@@ -312,7 +392,7 @@ class Recognizer:
                                               ai_best.points), ai_best)
         if best and self._sure(ranked):
             # the AI misread (or read nothing), but the picture is clear
-            card = self.scryfall.by_id(best.scryfall_id)
+            card = self._card(best.scryfall_id)
             if card:
                 note = f"Matched by picture ({best.points} matching points)"
                 if reading and reading.name:
@@ -333,7 +413,7 @@ class Recognizer:
             return self._foil(img, Result(self._in_language(ai_card, reading), reading, "AI",
                                           best.points if best else 0), None)
         if best:
-            card = self.scryfall.by_id(best.scryfall_id)
+            card = self._card(best.scryfall_id)
             if card:
                 reading = CardReading(name=card["name"], set_code=card.get("set"),
                                       collector_number=card.get("collector_number"), confidence="low",

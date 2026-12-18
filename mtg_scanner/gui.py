@@ -44,8 +44,9 @@ LIFTED_FRAMES = 45       # gone this long (~1.5 s): really lifted away, not just
 CAMERA_STALL = 2.5       # seconds of black / frozen / missing pictures before the camera is restarted
 PHONE_STALL = 8.0        # a phone over Wi-Fi gets longer: its own connection retries first
 MAX_AUTO_RESTARTS = 3    # automatic restarts in a row before it waits for the Restart button
-MIN_SHARPNESS = 15.0      # below this the card is probably moving
-SETTLED_FRAMES = 60       # held still this long (~2 s): scan even if the webcam is just soft
+MIN_SHARPNESS = 15.0      # below this the card is probably moving...
+SHARP_SHARE = 0.7         # ...or below this share of how sharp this webcam's cards usually are, if that's less
+SETTLED_SECONDS = 1.2     # held still this long: scan even if the webcam is just soft
 SWAP_DISTANCE = 30        # picture fingerprints this far apart: maybe a different card was slid on top...
 SAME_CARD_POINTS = 50     # ...unless this many points still match (the same card's foil sheen moved, say)
 MAX_FAILS_IN_PLACE = 2    # failed reads in a row without the card being lifted: stop reading by itself
@@ -71,6 +72,9 @@ class App:
         self._index_stop = threading.Event()
         self.tuner: CameraTuner | None = None
         self.recent_crops: collections.deque = collections.deque(maxlen=6)
+        self._good_sharpness: collections.deque = collections.deque(maxlen=10)   # of cards read well
+        self._scan_sharpness: float | None = None
+        self._card_since = 0.0
         self.decks = Decks(self.collection)
         self.tagger = Tagger(self.collection, self.scryfall)
         self._stop = threading.Event()
@@ -1363,6 +1367,7 @@ class App:
         self.stable += 1
         if self.stable == 1:
             self.recent_crops.clear()
+            self._card_since = time.monotonic()
         if not self.busy and not self.waiting_for_removal:
             # keep the last few pictures of the card: they're combined into one cleaner picture
             self.recent_crops.append(self._warp(frame))
@@ -1383,13 +1388,22 @@ class App:
             if d > SWAP_DISTANCE or time.time() - self._swap_checked > SWAP_CHECK_EVERY:
                 self._check_swap(crop, fp)
         if (self.auto_scan.get() and not self.busy and not self.waiting_for_removal
-                and self._fails_in_place < MAX_FAILS_IN_PLACE and self.stable >= STABLE_FRAMES and self._can_recognise()
-                and (self.stable % 4 == 0 or self.stable >= SETTLED_FRAMES)):   # combining frames is slow
-            crop = best_of(list(self.recent_crops)) if self.recent_crops else \
-                self._warp(frame)
-            if sharpness(crop) >= MIN_SHARPNESS or self.stable >= SETTLED_FRAMES:
+                and self._fails_in_place < MAX_FAILS_IN_PLACE and self.stable >= STABLE_FRAMES
+                and self.stable % 2 == 0 and self._can_recognise()):
+            crops = list(self.recent_crops) or [self._warp(frame)]
+            sharp = sharpness(crops[-1])
+            if sharp >= self._sharp_enough() or time.monotonic() - self._card_since >= SETTLED_SECONDS:
                 self.waiting_for_removal = True
-                self._start_scan(crop, auto=True)
+                self._scan_sharpness = sharp
+                self._start_scan(crops, auto=True)    # (combined into one picture in the background)
+
+    def _sharp_enough(self) -> float:
+        """How sharp the card's picture must be to read it before SETTLED_SECONDS: sharp enough not
+        to be moving. A cheap webcam is never very sharp, so its own usual sharpness counts too."""
+        if not self._good_sharpness:
+            return MIN_SHARPNESS
+        usual = sorted(self._good_sharpness)[len(self._good_sharpness) // 2]
+        return min(MIN_SHARPNESS, SHARP_SHARE * usual)
 
     def _check_swap(self, crop, fp) -> None:
         """The picture changed a lot: a different card, or the same one with its foil sheen moved
@@ -1470,16 +1484,21 @@ class App:
                                 + ", or use 'Add by name…'.")
             return
         if self.last_corners is not None:
-            img = best_of(list(self.recent_crops)) if self.recent_crops else \
-                self._warp(self.last_frame)
+            img = list(self.recent_crops) or self._warp(self.last_frame)   # (combined in the background)
         else:
             img = self.last_frame  # no outline found: let the model look at the whole frame
         self.waiting_for_removal = True
         self._fails_in_place = 0
+        self._scan_sharpness = None
         self._start_scan(img, auto=False)
 
     def _start_scan(self, img, auto: bool = False) -> None:
+        """img: the card's picture, or several pictures of it (the last few frames), which are
+        combined into one cleaner picture in the background."""
         self.busy = True
+        crops = img if isinstance(img, list) else None
+        if crops is not None:
+            img = crops[-1]                  # (for the fingerprint and the thumbnail, until it's combined)
         last = self._last_scan
         # The card that was just read (or couldn't be) is seen again: the camera restarted, the
         # outline flickered, or glare moved. Don't read it again by itself: only Scan now does.
@@ -1499,8 +1518,8 @@ class App:
         self._scan_id += 1
         self._scan_started = time.monotonic()
         try:
-            threading.Thread(target=self._scan_worker, args=(img, skip_same, self._scan_id), name="scan",
-                             daemon=True).start()
+            threading.Thread(target=self._scan_worker, args=(crops or img, skip_same, self._scan_id),
+                             name="scan", daemon=True).start()
         except Exception:                                # (e.g. the PC has run out of threads)
             crashlog.write("scan", *sys.exc_info())
             self.busy = False
@@ -1518,6 +1537,8 @@ class App:
             post("error", (f"Reading the card failed ({type(e).__name__}). Press Scan now to try again.", None))
 
     def _read_card(self, img, skip_same: dict | None, post) -> None:
+        if isinstance(img, list):
+            img = best_of(img) if len(img) > 1 else img[0]
         try:
             points = self.recognizer.points.features(img)
         except Exception:
@@ -1533,11 +1554,7 @@ class App:
             post("reading", None)
         try:
             result = self.recognizer.identify(img, self.ai_for_scanning())
-            try:
-                self.scryfall.image_path(result.card)  # warm the image cache off the UI thread
-            except Exception:  # nosec B110 - the picture loads later; the card was still found
-                pass
-            post("card", (result.card, result.reading, points))
+            post("card", (result.card, result.reading, points))   # (its picture loads in the background)
         except NotRecognised as e:
             post("error", (str(e) + ("" if self.visual_index.count() else
                                     " Downloading the picture index helps with poor webcams."), points))
@@ -1586,6 +1603,8 @@ class App:
                 else:
                     card, reading, points = payload
                     self._last_scan = {"ok": True, "points": points, "message": ""}
+                    if reading.confidence == "high" and self._scan_sharpness is not None:
+                        self._good_sharpness.append(self._scan_sharpness)
                     self._fails_in_place = 0
                     self._restarted = 0.0
                     swap, self._swap_scan = self._swap_scan, False

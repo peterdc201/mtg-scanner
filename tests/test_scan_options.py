@@ -1,7 +1,9 @@
-"""Settings → Scanning: AI scanning and foil detection can each be switched off (and stay off)."""
+"""Settings → Scanning: AI scanning and foil detection can each be switched off (and stay off); and
+how soon a card is read."""
 import json
 
 import numpy as np
+import pytest
 
 import test_app
 from conftest import pump
@@ -37,3 +39,16 @@ def test_ai_scanning_and_foil_detection_switches(app, monkeypatch):
     win.win.destroy()
     app.set_use_ai(True)
     assert app.ai_for_scanning() is ai
+
+
+def test_a_soft_webcam_isnt_kept_waiting(app):
+    """A cheap webcam is never as sharp as MIN_SHARPNESS: once it has read cards well, its own
+    usual sharpness is what counts (so the card is read as soon as it's still, not after a wait)."""
+    from mtg_scanner import gui as G
+    app._good_sharpness.clear()
+    assert app._sharp_enough() == G.MIN_SHARPNESS
+    app._good_sharpness.extend([8.0, 9.0, 10.0])
+    assert app._sharp_enough() == pytest.approx(G.SHARP_SHARE * 9.0)
+    app._good_sharpness.extend([50.0] * 5)        # a sharp camera: still at least MIN_SHARPNESS
+    assert app._sharp_enough() == G.MIN_SHARPNESS
+    assert G.SETTLED_SECONDS <= 1.5

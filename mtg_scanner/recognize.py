@@ -151,7 +151,8 @@ class Recognizer:
         return card
 
     def _foil(self, img, result: "Result", match: Match | None) -> Result:
-        """Decide foil: Scryfall's list of finishes first, then the AI's reading, then the sheen."""
+        """Decide foil: Scryfall's list of finishes first, then the sheen in the picture (which also
+        checks the AI's reading: a foil the picture can't see a sheen on is left off, with a note)."""
         card, reading = result.card, result.reading
         finishes = set(card.get("finishes") or [])
         if finishes and not finishes & {"foil", "etched"}:
@@ -160,8 +161,8 @@ class Recognizer:
         if finishes and "nonfoil" not in finishes:
             reading.foil = True                   # only made in foil
             return result
-        if reading.foil or match is None:
-            return result
+        if match is None:
+            return result                         # no picture to check: the AI's word stands
         try:
             # compare with the printing's own picture: other languages are scanned with other colours
             path = self.scryfall.image_path(card) if card.get("lang", "en") != "en" \
@@ -170,6 +171,13 @@ class Recognizer:
             score = self.points.foil_score(img, ref) if ref is not None else None
         except Exception:
             score = None
+        if reading.foil:
+            # the AI said foil: coloured or uneven light fools it too, so the picture has the last word
+            if score is not None and score < FOIL_SCORE:
+                reading.foil = False
+                reading.notes = (reading.notes + " · the AI thought it might be a foil, but the picture shows "
+                                 "no foil sheen: switch Foil on if it is one").strip(" ·")
+            return result
         if score is not None and score >= FOIL_SCORE:
             reading.foil = True
             if reading.confidence == "high":

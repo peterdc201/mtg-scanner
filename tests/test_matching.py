@@ -105,3 +105,34 @@ def test_a_foils_sheen_is_noticed(pm, seed):
     rng = np.random.default_rng(seed)
     score = pm.foil_score(webcam(CARDS[seed], rng, glare=1, foil=0.4), CARDS[seed])
     assert score is not None and score >= R.FOIL_SCORE
+
+
+class PictureOnly:
+    """Just enough of the Scryfall client for the foil decision: the printing's picture is on disk."""
+    def __init__(self, path):
+        self.path = path
+
+    def image_path_for_url(self, url):
+        return self.path
+
+    def image_path(self, card):
+        return self.path
+
+
+@pytest.mark.parametrize("sheen", [0.0, 0.4])
+def test_the_ai_saying_foil_is_checked_against_the_picture(tmp_path, sheen):
+    """Coloured or uneven light can fool the AI too: when it says foil and the picture shows no
+    sheen, Foil stays off (with a note); a picture with a sheen keeps it on."""
+    from mtg_scanner.identify import CardReading
+    path = tmp_path / "card.png"
+    cv2.imwrite(str(path), CARDS[4])
+    rec = R.Recognizer(PictureOnly(path), None)
+    card = {"id": "x", "name": "Card 4", "finishes": ["nonfoil", "foil"]}
+    reading = CardReading(name="Card 4", foil=True, confidence="high")
+    photo = webcam(CARDS[4], np.random.default_rng(4), glare=1, foil=sheen)
+    result = rec._foil(photo, R.Result(card, reading, "picture + AI", 80), R.Match(80, "x:0", "x", "Card 4", "u"))
+    assert result.reading.foil is bool(sheen)
+    assert ("no foil sheen" in result.reading.notes) is (not sheen)
+    # with no picture to compare (the AI alone), its word stands
+    reading = CardReading(name="Card 4", foil=True)
+    assert rec._foil(photo, R.Result(card, reading, "AI", 0), None).reading.foil is True

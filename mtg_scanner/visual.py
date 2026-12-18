@@ -360,8 +360,28 @@ class IndexBuilder:
 # ---------------------------------------------------------------------------
 # Point matching
 # ---------------------------------------------------------------------------
+# Foil check: a colour shift bigger than SHEEN (in Lab units) counts; a spot more than SHINY brighter
+# than the card's picture is a reflection of the lamp and is left out.
+SHEEN, SHINY = 11, 25
 # The rules text box of a modern card, as a share of the card's height.
 TEXT_TOP, TEXT_BOTTOM = 0.63, 0.90
+
+
+# Both pictures are straightened, whole cards, so the points of the same card line up almost
+# exactly: its corners land on its corners. Points that only fit a twisted, shrunken or skewed
+# version of the card are a coincidence, and don't count. (Measured on real cards photographed
+# by a simulated webcam: right cards are always within a few percent; wrong cards' coincidental
+# fits were 75% of the card's width or more off.) The photo upside down is checked separately.
+STRAIGHT = 0.25          # how far (as a share of the card's width) a corner may land from its place
+_CORNERS = np.float32([[0, 0], [MATCH_W, 0], [MATCH_W, MATCH_H], [0, MATCH_H]]).reshape(-1, 1, 2)
+
+
+def _straight(H: np.ndarray) -> bool:
+    try:
+        moved = cv2.perspectiveTransform(_CORNERS, H)
+    except cv2.error:
+        return False
+    return bool(np.isfinite(moved).all()) and float(np.abs(moved - _CORNERS).max()) <= STRAIGHT * MATCH_W
 
 
 class PointMatcher:
@@ -414,8 +434,8 @@ class PointMatcher:
             return 0, None
         src = pa[[m.queryIdx for m in good]]
         dst = pb[[m.trainIdx for m in good]]
-        _, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
-        if mask is None:
+        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
+        if mask is None or H is None or not _straight(H):
             return 0, None
         keep = mask.ravel().astype(bool)
         return int(keep.sum()), dst[keep]
@@ -425,7 +445,10 @@ class PointMatcher:
 
         The photo is lined up with the picture, the lamp's colour and brightness are evened out,
         and what's left is the colour difference. A lamp tints everything one way; a foil's sheen
-        shifts colours in many directions over a large area. None = couldn't line them up.
+        adds other colours, in many directions, over a large area. What a lamp does doesn't count: its
+        tint is undone first, a shiny spot (much brighter than the picture there) is left out, and
+        colour that is only paler or stronger than the picture's own is not a sheen.
+        None = couldn't line them up.
         """
         p = cv2.resize(photo, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
         r = cv2.resize(reference, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
@@ -439,14 +462,35 @@ class PointMatcher:
             return None
         w = cv2.warpPerspective(best[2], best[1], (MATCH_W, MATCH_H))
         m = int(MATCH_W * 0.06)                       # leave out the border
-        lw = cv2.cvtColor(w[m:-m, m:-m], cv2.COLOR_BGR2LAB).astype(np.float32)
-        lr = cv2.cvtColor(r[m:-m, m:-m], cv2.COLOR_BGR2LAB).astype(np.float32)
-        for c in range(3):
-            lw[..., c] = (lw[..., c] - lw[..., c].mean()) / (lw[..., c].std() + 1e-3) * lr[..., c].std() \
-                + lr[..., c].mean()
-        da = cv2.GaussianBlur(lw[..., 1] - lr[..., 1], (0, 0), 5)
-        db = cv2.GaussianBlur(lw[..., 2] - lr[..., 2], (0, 0), 5)
-        strong = np.hypot(da, db) > 9
+        w, r = w[m:-m, m:-m], r[m:-m, m:-m]
+        # the lamp's tint: one gain per colour, in linear light (as a tint works), shiny spots left out
+        lin_w, lin_r = (w.astype(np.float32) / 255) ** 2.2, (r.astype(np.float32) / 255) ** 2.2
+        usable = (lin_w.max(2) < 0.9) & (lin_w.max(2) > 0.02)
+        if usable.sum() > 1000:
+            gains = [float((lin_w[..., c][usable] * lin_r[..., c][usable]).sum()
+                           / ((lin_w[..., c][usable] ** 2).sum() + 1e-6)) for c in range(3)]
+            w = (np.clip(lin_w * np.float32(gains), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
+        lw = cv2.cvtColor(w, cv2.COLOR_BGR2LAB).astype(np.float32)
+        lr = cv2.cvtColor(r, cv2.COLOR_BGR2LAB).astype(np.float32)
+        smooth = (lambda x: cv2.GaussianBlur(x, (0, 0), 5))
+        shiny = smooth(lw[..., 0] - lr[..., 0]) >= SHINY                  # a reflection of the lamp
+        raw = lw.copy()
+        for _ in range(2):        # even out brightness and colour, leaving the reflections out
+            keep = ~shiny if (~shiny).sum() > 1000 else np.ones_like(shiny)
+            for c in range(3):
+                lw[..., c] = (raw[..., c] - raw[..., c][keep].mean()) / (raw[..., c][keep].std() + 1e-3) \
+                    * lr[..., c][keep].std() + lr[..., c][keep].mean()
+            shiny = smooth(lw[..., 0] - lr[..., 0]) >= SHINY
+        pa, pb = smooth(lw[..., 1] - 128), smooth(lw[..., 2] - 128)       # the photo's colour
+        ra, rb = smooth(lr[..., 1] - 128), smooth(lr[..., 2] - 128)       # the picture's colour
+        da, db = pa - ra, pb - rb
+        # paler or stronger in the picture's own colour (washed out, or the webcam's saturation):
+        # not a sheen, which adds other colours. Only the rest of the difference counts.
+        rn = np.hypot(ra, rb)
+        ux, uy = ra / (rn + 1e-3), rb / (rn + 1e-3)
+        along = np.where(rn > 6, da * ux + db * uy, 0)
+        da, db = da - along * ux, db - along * uy
+        strong = (np.hypot(da, db) > SHEEN) & ~shiny
         if strong.sum() < 50:
             return 0.0
         ang = np.arctan2(db[strong], da[strong])

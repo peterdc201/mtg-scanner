@@ -24,7 +24,7 @@ from .visual import PointMatcher, VisualIndex, card_pictures, enhance
 SURE_POINTS = 25         # this many matching points, well clear of the runner-up = sure
 CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up's points
 MIN_POINTS = 12          # fewer than this: the picture says nothing useful
-FOIL_SCORE = 0.15          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
+FOIL_SCORE = 0.04          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
 FOREIGN_TEXT_SHARE = 0.12   # under this share of the matching points in the text box: other language?
 
 

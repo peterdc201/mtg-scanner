@@ -177,7 +177,20 @@ CREATE TABLE IF NOT EXISTS arts (
     art_hash INTEGER NOT NULL, card_hash INTEGER NOT NULL, color BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS pictures (key TEXT PRIMARY KEY, jpg BLOB NOT NULL);
 """
+# Each card's small picture is kept too, in greyscale (about 7 KB, ~360 MB for every card), so the
+# cards a photo's fingerprint points to can be checked point by point straight away, on this PC:
+# no downloads while scanning, and it works offline. (Measured: matching against these is as good
+# as against Scryfall's big pictures, better on small blurry photos.)
+PICTURE_QUALITY = 60
+
+
+def stored_picture(img: np.ndarray) -> bytes:
+    """A card's small picture as kept in the index: greyscale JPEG."""
+    gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    ok, jpg = cv2.imencode(".jpg", gray, [cv2.IMWRITE_JPEG_QUALITY, PICTURE_QUALITY])
+    return jpg.tobytes() if ok else b""
 
 
 class VisualIndex:
@@ -214,19 +227,56 @@ class VisualIndex:
         return found
 
     def add_many(self, rows: list[tuple]) -> None:
-        """rows: (key, scryfall_id, name, set, number, image_url, art_hash, card_hash, color)"""
+        """rows: (key, scryfall_id, name, set, number, image_url, art_hash, card_hash, color[, picture])"""
         with self.lock:
             self.db.executemany(
                 "INSERT OR REPLACE INTO arts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(*r[:6], _to_signed(r[6]), _to_signed(r[7]), r[8].tobytes()) for r in rows])
+            self.db.executemany("INSERT OR REPLACE INTO pictures VALUES (?, ?)",
+                                [(r[0], r[9]) for r in rows if len(r) > 9 and r[9]])
             self.db.commit()
+
+    def picture_count(self) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM pictures").fetchone()[0]
+
+    def has_pictures(self, keys: list[str]) -> set[str]:
+        found = set()
+        with self.lock:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                q = "SELECT key FROM pictures WHERE key IN (%s)" % ",".join("?" * len(chunk))  # nosec B608 - placeholders only
+                found.update(r[0] for r in self.db.execute(q, chunk))
+        return found
+
+    def picture(self, key: str) -> np.ndarray | None:
+        """The card's small picture kept on this PC (greyscale), or None if it isn't kept yet."""
+        with self.lock:
+            row = self.db.execute("SELECT jpg FROM pictures WHERE key=?", (key,)).fetchone()
+        if not row:
+            return None
+        img = cv2.imdecode(np.frombuffer(row[0], np.uint8), cv2.IMREAD_GRAYSCALE)
+        return None if img is None else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+    def add_picture_only(self, key: str, img: np.ndarray) -> None:
+        jpg = stored_picture(img)
+        if jpg:
+            with self.lock:
+                self.db.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?)", (key, jpg))
+                self.db.commit()
+
+    def needs_pictures(self) -> bool:
+        """An index built by an older version: fingerprints only, without the cards' pictures."""
+        n = self.count()
+        return n > 0 and self.picture_count() < 0.98 * n
 
     def add_picture(self, card: dict, face: int, img: np.ndarray, image_url: str) -> None:
         """Index one picture we already have (e.g. a card just looked up)."""
         a, c, col = fingerprint(img)
         name = card["card_faces"][face]["name"] if card.get("card_faces") and face < len(card["card_faces"]) else card["name"]
+        small = cv2.resize(img, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
         self.add_many([(f"{card['id']}:{face}", card["id"], name, card.get("set", ""),
-                        card.get("collector_number", ""), image_url, a, c, col)])
+                        card.get("collector_number", ""), image_url, a, c, col, stored_picture(small))])
 
     def _load(self):
         n = self.count()
@@ -275,11 +325,12 @@ def card_pictures(card: dict) -> list[tuple[int, str, str]]:
 
 
 class IndexBuilder:
-    """Downloads a small picture of every Magic artwork and stores its fingerprint.
+    """Downloads a small picture of every Magic artwork and stores its fingerprint and the
+    picture itself (greyscale, for point matching on this PC).
 
-    About 50,000 artworks, ~600 MB of downloads, taking about half an hour once.
-    Pictures are not kept, only fingerprints (a few MB). Stopping and starting again
-    carries on where it left off; running it later only fetches new cards.
+    About 50,000 artworks, ~600 MB of downloads, taking about half an hour once; ~360 MB kept.
+    Stopping and starting again carries on where it left off; running it later only fetches new
+    cards (and, for an index from an older version, the pictures it didn't keep).
     """
 
     QUERY = "game:paper"
@@ -329,7 +380,7 @@ class IndexBuilder:
                     for card in data.get("data", []):
                         for face, name, small in card_pictures(card):
                             todo.append((f"{card['id']}:{face}", card, name, small))
-                    have = self.index.has([t[0] for t in todo])
+                    have = self.index.has_pictures([t[0] for t in todo])
                     todo = [t for t in todo if t[0] not in have]
 
                     def work(t):
@@ -339,7 +390,7 @@ class IndexBuilder:
                             return None
                         a, c, col = fingerprint(img)
                         return (key, card["id"], name, card.get("set", ""), card.get("collector_number", ""),
-                                small, a, c, col)
+                                small, a, c, col, stored_picture(img))
 
                     rows = [r for r in pool.map(work, todo) if r]
                     if rows:
@@ -373,6 +424,7 @@ TEXT_TOP, TEXT_BOTTOM = 0.63, 0.90
 # by a simulated webcam: right cards are always within a few percent; wrong cards' coincidental
 # fits were 75% of the card's width or more off.) The photo upside down is checked separately.
 STRAIGHT = 0.25          # how far (as a share of the card's width) a corner may land from its place
+ON_THE_SPOT = 20         # pixels: the same card has many points this close to their own place
 _CORNERS = np.float32([[0, 0], [MATCH_W, 0], [MATCH_W, MATCH_H], [0, MATCH_H]]).reshape(-1, 1, 2)
 
 
@@ -394,16 +446,19 @@ class PointMatcher:
         self._cache: dict[str, tuple] = {}
         self._lock = threading.Lock()
 
-    def features(self, img: np.ndarray, key: str | None = None):
+    def features(self, img: np.ndarray, key: str | None = None, scale: int = 1):
+        """Distinctive points of a card picture, in MATCH_W x MATCH_H coordinates. scale=2 finds them
+        on a half-size copy (quicker; for small pictures, which have no more detail than that)."""
         if key and key in self._cache:
             return self._cache[key]
-        gray = cv2.cvtColor(cv2.resize(img, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        size = (MATCH_W // scale, MATCH_H // scale)
+        gray = cv2.cvtColor(cv2.resize(img, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         gray = self.clahe.apply(gray)
         with self._lock:      # ORB objects aren't thread-safe
             kp, des = self.orb.detectAndCompute(gray, None)
-        feats = (np.float32([p.pt for p in kp]) if kp else np.zeros((0, 2), np.float32), des)
+        feats = (np.float32([p.pt for p in kp]) * scale if kp else np.zeros((0, 2), np.float32), des)
         if key:
-            if len(self._cache) > 500:
+            if len(self._cache) > 1000:          # (about 60 MB)
                 self._cache.clear()
             self._cache[key] = feats
         return feats
@@ -434,7 +489,14 @@ class PointMatcher:
             return 0, None
         src = pa[[m.queryIdx for m in good]]
         dst = pb[[m.trainIdx for m in good]]
-        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0)
+        # the same card's points land close to their own place (see STRAIGHT): ones far off can't be
+        # part of a straight fit, and leaving them out first makes the fit much quicker
+        shift = np.abs(dst - src).max(axis=1)
+        near = shift <= STRAIGHT * MATCH_W
+        if near.sum() < 8 or (shift <= ON_THE_SPOT).sum() < 6:
+            return 0, None             # (a different card: only a few land on their spot, by chance)
+        src, dst = src[near], dst[near]
+        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 6.0, maxIters=1000)
         if mask is None or H is None or not _straight(H):
             return 0, None
         keep = mask.ravel().astype(bool)

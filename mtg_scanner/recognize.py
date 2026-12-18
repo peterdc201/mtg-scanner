@@ -1,8 +1,10 @@
 """Putting it together: recognise a card from a photo using its picture and, if needed, the AI.
 
-1. Picture first: the photo's fingerprint picks likely cards from the visual index, and
-   point matching checks them. A clear winner is accepted straight away: no text needs
-   to be readable, and it's much faster than the AI.
+1. Picture first: the photo's fingerprint picks likely cards from the picture index (the
+   database of every card downloaded from Scryfall), and point matching checks them against
+   the cards' pictures kept on this PC. A clear winner is accepted straight away: no text needs
+   to be readable, nothing is downloaded, and it's much faster than the AI. If it's not quite
+   clear, the closest few are checked against Scryfall's bigger pictures.
 2. Otherwise the AI reads the card. Its answer (and every printing of that card) joins
    the candidates, and point matching decides:
    - it confirms the AI and picks the right printing (art and frame differ between sets),
@@ -26,6 +28,9 @@ CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up'
 MIN_POINTS = 12          # fewer than this: the picture says nothing useful
 FOIL_SCORE = 0.04          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
 FOREIGN_TEXT_SHARE = 0.12   # under this share of the matching points in the text box: other language?
+SHORTLIST = 40           # cards the fingerprint picks, checked against their pictures on this PC
+FURTHER = 200            # if none of those matches at all, the next ones too (in SHORTLIST batches), up to this
+CONFIRM = 6              # of those, the closest few checked against the big pictures if it isn't clear
 
 
 class NotRecognised(Exception):
@@ -62,6 +67,54 @@ class Recognizer:
         self.points = PointMatcher()
 
     # -------------------------------------------------------------- helpers
+    def _local(self, candidates) -> dict:
+        """Features of the candidates' small pictures kept on this PC. Ones an older index doesn't
+        have yet are downloaded (small: a few KB each) and kept."""
+        out, missing = {}, []
+        for c in candidates:
+            cached = self.points._cache.get("s:" + c.key)
+            if cached is not None:
+                out[c.key] = cached
+                continue
+            img = self.index.picture(c.key)
+            if img is None:
+                missing.append(c)
+            else:
+                out[c.key] = self.points.features(img, "s:" + c.key, scale=2)
+        if missing:
+            session = getattr(self.scryfall, "session", None)
+
+            def get(c):
+                try:
+                    from .scryfall import IMAGE_HOSTS, MAX_IMAGE_BYTES, is_allowed_url
+                    if session is None or not is_allowed_url(c.image_url, IMAGE_HOSTS):
+                        return c, None
+                    r = session.get(c.image_url, timeout=15)
+                    if r.status_code != 200 or len(r.content) > MAX_IMAGE_BYTES:
+                        return c, None
+                    return c, cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+                except Exception:
+                    return c, None
+            with ThreadPoolExecutor(max_workers=min(8, len(missing))) as pool:
+                for c, img in pool.map(get, missing):
+                    if img is not None:
+                        self.index.add_picture_only(c.key, img)
+                        kept = self.index.picture(c.key)
+                        if kept is not None:
+                            out[c.key] = self.points.features(kept, "s:" + c.key, scale=2)
+        return out
+
+    def _rank_local(self, photo, candidates) -> list[Match]:
+        """Point-match the photo against the candidates' pictures kept on this PC."""
+        refs = self._local(candidates)
+        out = []
+        for c in candidates:
+            ref = refs.get(c.key)
+            if ref is not None:
+                n = max(self.points.inliers(photo[0], ref), self.points.inliers(photo[1], ref))
+                out.append(Match(n, c.key, c.scryfall_id, c.name, c.normal_url))
+        return sorted(out, key=lambda m: -m.points)
+
     def _reference(self, key: str, url: str):
         path = self.scryfall.image_path_for_url(url)
         if not path:
@@ -190,12 +243,26 @@ class Recognizer:
         img = enhance(img)
         photo = (self.points.features(img), self.points.features(cv2.rotate(img, cv2.ROTATE_180)))
 
-        # 1. by picture alone
+        # 1. by picture alone: the cards the fingerprint points to, checked against their pictures on
+        #    this PC; if that isn't clear, the closest few against Scryfall's big pictures
         pool: dict[str, tuple[str, str, str]] = {}
+        ranked: list[Match] = []
         if self.index is not None and self.index.count():
-            for c in self.index.search(img, k=16):
-                pool[c.key] = (c.scryfall_id, c.name, c.normal_url)
-        ranked = self._rank(photo, pool) if pool else []
+            further = self.index.search(img, k=FURTHER)
+            candidates = further[:SHORTLIST]
+            ranked = self._rank_local(photo, candidates)
+            start = SHORTLIST
+            while start < len(further) and (not ranked or ranked[0].points < MIN_POINTS):
+                # nothing matched: the card's fingerprint was further down the list (glare, a dark corner)
+                batch = further[start:start + SHORTLIST]
+                candidates += batch
+                ranked = sorted(ranked + self._rank_local(photo, batch), key=lambda m: -m.points)
+                start += SHORTLIST
+            if not self._sure(ranked):
+                closest = [m.key for m in ranked[:CONFIRM]] or [c.key for c in candidates[:CONFIRM]]
+                by_key = {c.key: c for c in candidates}
+                pool = {k: (by_key[k].scryfall_id, by_key[k].name, by_key[k].normal_url) for k in closest}
+                ranked = self._rank(photo, pool) or ranked
         if self._sure(ranked):
             best = ranked[0]
             card = self.scryfall.by_id(best.scryfall_id)

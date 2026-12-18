@@ -1166,15 +1166,23 @@ class App:
         if self.index_builder.running:
             self.index_label.configure(text=progress or "Building the picture index…")
             self.index_btn.configure(text="Pause", fg_color=T.SURFACE, text_color=T.TEXT)
+        elif self.visual_index.meta("complete") and self.visual_index.needs_pictures():
+            # built by an older version: fingerprints only
+            self.index_label.configure(
+                text=f"Picture matching works ({n:,} cards), and gets faster and surer with each card's picture "
+                     "kept on this PC: then cards are checked right here, without downloads, even offline. "
+                     "Press Update to get them: about 600 MB / 20 minutes, keeps about 360 MB.")
+            self.index_btn.configure(text="Update", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
         elif self.visual_index.meta("complete"):
-            self.index_label.configure(text=f"Picture matching ready: {n:,} card pictures. "
+            self.index_label.configure(text=f"Picture matching ready: {n:,} cards, with their pictures on this PC. "
                                             "Cards are recognised by their picture, even when the text is blurry.")
             self.index_btn.configure(text="Update", fg_color=T.SURFACE, text_color=T.TEXT)
         else:
             started = f" ({n:,} done so far)" if n > 50 else ""
             self.index_label.configure(
                 text="Picture matching: download a picture index of every card so cards are recognised by their "
-                     f"picture, even on a poor webcam. One-time download, about 600 MB / 20 minutes{started}.")
+                     "picture, even on a poor webcam. One-time download, about 600 MB / 20 minutes; keeps about "
+                     f"360 MB{started}.")
             self.index_btn.configure(text="Resume" if n > 50 else "Download", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
 
     def _maybe_update_index(self) -> None:
@@ -1184,7 +1192,8 @@ class App:
             age_days = (time.time() - time.mktime(time.strptime(done, "%Y-%m-%d"))) / 86400 if done else 0
         except ValueError:
             age_days = 0
-        if done and age_days > 30 and not self.index_builder.running:
+        if done and age_days > 30 and not self.index_builder.running and not self.visual_index.needs_pictures():
+            # (an older index without the pictures is only brought up to date when you press Update)
             self.toggle_index_build()
 
     def toggle_index_build(self) -> None:

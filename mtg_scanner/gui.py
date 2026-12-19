@@ -55,6 +55,7 @@ LIVE_FRAMES = 2           # the card outline seen this many frames: start matchi
 LIVE_SECONDS = 1.0
 SWAP_DISTANCE = 30        # picture fingerprints this far apart: maybe a different card was slid on top...
 SAME_CARD_POINTS = 50     # ...unless this many points still match (the same card's foil sheen moved, say)
+SAME_CARD_LOOKS = 3       # frames looked at for that
 MAX_FAILS_IN_PLACE = 2    # failed reads in a row without the card being lifted: stop reading by itself
 SCAN_TIMEOUT = 360.0      # a read still going after this long has hung: give up on it (the AI allows 300 s)
 RESTART_GRACE = 10.0      # seconds after a camera restart in which the card under it isn't read again
@@ -1598,17 +1599,21 @@ class App:
 
     def _read_card(self, img, skip_same: dict | None, post, match=None) -> None:
         """match: the card live recognition found (then only the details are left to work out)."""
-        if isinstance(img, list):
-            img = best_of(img) if len(img) > 1 else img[0]
+        crops = img if isinstance(img, list) else [img]
+        img = best_of(crops) if len(crops) > 1 else crops[0]
         try:
             points = self.recognizer.points.features(img)
         except Exception:
             points = None
         if skip_same and points is not None and skip_same.get("points") is not None:
+            # the same card? Checked on the last few frames too: a foil's sheen moves about, so one
+            # of them shows it clearly (a different card matches none of them)
             try:
-                if self.recognizer.points.inliers(points, skip_same["points"]) >= SAME_CARD_POINTS:
-                    post("same", skip_same)
-                    return
+                pm = self.recognizer.points
+                for feats in [points] + [pm.features(c) for c in crops[-SAME_CARD_LOOKS:]]:
+                    if pm.inliers(feats, skip_same["points"]) >= SAME_CARD_POINTS:
+                        post("same", skip_same)
+                        return
             except Exception:  # nosec B110 - can't tell: read it
                 pass
         if skip_same is not None:

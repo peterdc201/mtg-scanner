@@ -25,6 +25,7 @@ import numpy as np
 
 from .identify import CardReading
 from .scryfall import LANGUAGE_NAMES, language_code, with_english_prices
+from .printing import MAX_PRINTINGS, PrintingChooser
 from .visual import PointMatcher, VisualIndex, card_pictures, enhance
 
 SURE_POINTS = 25         # this many matching points, well clear of the runner-up = sure
@@ -78,6 +79,11 @@ class Recognizer:
         self._net = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fetch")
         self._ahead: dict[str, Future] = {}          # downloads started early, while the pictures are compared
         self._cards: OrderedDict[str, dict] = OrderedDict()   # cards looked up this session
+        self.printing_chooser = PrintingChooser()
+        self._downloads = ThreadPoolExecutor(max_workers=6, thread_name_prefix="pictures")
+        # the printing you picked for a card, by name: when the photo can't tell its printings
+        # apart, that one is taken (so the same card comes out the same every time)
+        self.preferred: dict[str, str] = {}
 
     # ------------------------------------------------------------ Scryfall
     def _prefetch(self, candidate) -> None:
@@ -345,14 +351,64 @@ class Recognizer:
                 ways = (way,)             # it's this way up: the rest needn't be tried both ways
         return ranked, further[:checked]
 
-    def _by_picture(self, img, photo, best: Match, reader) -> Result | None:
+    def _printing(self, raw, photo, best: Match) -> tuple[Match, list]:
+        """Of the card's printings in the picture index, the one in the photo, and the ones that
+        share its art so closely that the photo can't tell them apart (see printing.py). raw: the
+        straightened card as the camera saw it (enhancing it darkens small symbols unevenly, and the
+        colour of a set symbol is what tells a rare from a mythic)."""
+        if self.index is None:
+            return best, []
+        try:
+            prints = self.index.printings(best.name)
+            if len(prints) < 2:
+                return best, []
+            # the printings with this art: they all match the photo well (other art hardly at all)
+            ranked, way = self._rank_local(photo, prints)
+            if not ranked or ranked[0].points < MIN_POINTS:
+                return best, []
+            alike = [m for m in ranked if m.points >= max(MIN_POINTS, 0.3 * ranked[0].points)][:MAX_PRINTINGS]
+            info = {c.key: c for c in prints}
+            pick = alike[0]
+            close: list = []
+            if len(alike) > 1:
+                def picture(m):
+                    for _ in range(2):
+                        try:
+                            path = self.scryfall.image_path_for_url(m.normal_url)
+                            return m.key, (cv2.imread(str(path)) if path else None)
+                        except Exception:  # nosec B112 - tried once more, then left out
+                            continue
+                    return m.key, None
+                refs = {k: im for k, im in self._downloads.map(picture, alike) if im is not None}
+                if len(refs) > 1:
+                    upright = cv2.rotate(raw, cv2.ROTATE_180) if way == 1 else raw
+                    chosen, close_keys = self.printing_chooser.choose(upright, refs, self._pool)
+                    group = [chosen] + close_keys
+                    mine = self.preferred.get(best.name.lower())
+                    if close_keys and mine:
+                        # can't tell them apart: the printing you picked for this card before
+                        chosen = next((k for k in group if info[k].scryfall_id == mine), chosen)
+                    pick = next(m for m in alike if m.key == chosen)
+                    close = [info[k] for k in group if k != chosen]
+            return Match(best.points, pick.key, pick.scryfall_id, pick.name, pick.normal_url), close
+        except Exception:
+            return best, []                   # (then the picture's own pick stands)
+
+    def _by_picture(self, img, photo, best: Match, reader, raw=None) -> Result | None:
         """The result for a card the picture is sure of (None if Scryfall doesn't know it)."""
+        best, alike = self._printing(img if raw is None else raw, photo, best)
         card = self._card(best.scryfall_id)
         if not card:
             return None
         reading = CardReading(name=card["name"], set_code=card.get("set"),
                               collector_number=card.get("collector_number"), confidence="high",
                               notes=f"Matched by picture ({best.points} matching points)")
+        if alike:
+            # printings with the same art the photo can't tell apart: check the set
+            reading.confidence = "medium"
+            others = ", ".join(f"{c.set_code.upper()} #{c.number}" for c in alike[:4]) + \
+                (" …" if len(alike) > 4 else "")
+            reading.notes += f" · the set could also be {others}: check it (Choose printing)"
         if self._text_differs(photo, best):
             # the art matches but the text doesn't: ask the AI which language it is
             ai = reader.read(img) if reader is not None else None
@@ -379,10 +435,10 @@ class Recognizer:
     def finish(self, img: np.ndarray, match: Match, reader=None) -> Result:
         """The full result for a card live recognition found (foil, language, details)."""
         clean = enhance(img)
-        return self._by_picture(clean, self._photo(clean), match, reader) or self.identify(img, reader)
+        return self._by_picture(clean, self._photo(clean), match, reader, raw=img) or self.identify(img, reader)
 
     def identify(self, img: np.ndarray, reader=None) -> Result:
-        img = enhance(img)
+        raw, img = img, enhance(img)
         photo = self._photo(img)
 
         # 1. by picture alone: the cards the fingerprint points to, checked against their pictures on
@@ -397,7 +453,7 @@ class Recognizer:
                 pool = {k: (by_key[k].scryfall_id, by_key[k].name, by_key[k].normal_url) for k in closest}
                 ranked = self._rank(photo, pool) or ranked
         if self._sure(ranked):
-            result = self._by_picture(img, photo, ranked[0], reader)
+            result = self._by_picture(img, photo, ranked[0], reader, raw=raw)
             if result is not None:
                 return result
 

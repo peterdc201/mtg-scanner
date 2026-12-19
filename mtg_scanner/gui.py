@@ -95,6 +95,8 @@ class App:
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
         self.recognizer.detect_foil = bool(self.settings.get("detect_foil", True))
+        prefs = self.settings.get("printings")
+        self.recognizer.preferred = dict(prefs) if isinstance(prefs, dict) else {}
         self._tone, self._zoom = None, (1.0, 0.5, 0.5)
         self.stable = 0
         self._picture_changed()           # Settings → Advanced → Picture
@@ -1760,6 +1762,7 @@ class App:
                                         "Pick another printing, or English.", parent=win)
                     return
             win.destroy()
+            self.remember_printing(p)
             if self.current_entry is not None and self.scan_list.get(self.current_entry):
                 e = self.scan_list.update(self.current_entry, card=p)
                 self._after_list_edit([e.id])
@@ -1773,6 +1776,19 @@ class App:
             ctk.CTkButton(lst, text=txt, anchor="w", command=lambda p=p: pick(p), height=34,
                           fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT,
                           font=T.F(12), corner_radius=8).pack(fill="x", pady=1)
+
+    def remember_printing(self, card: dict) -> None:
+        """You picked this printing: when a photo can't tell this card's printings apart, it's
+        the one taken from now on (so the same card comes out the same every time)."""
+        names = {card.get("name", "")} | {f.get("name", "") for f in card.get("card_faces") or []}
+        prefs = self.recognizer.preferred
+        for n in filter(None, names):
+            prefs.pop(n.lower(), None)
+            prefs[n.lower()] = card.get("id", "")
+        while len(prefs) > 3000:
+            prefs.pop(next(iter(prefs)))
+        self.settings["printings"] = prefs
+        self._save_settings()
 
     def manual_lookup(self) -> None:
         res = T.form_dialog(self.root, "Add by name", [

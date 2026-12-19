@@ -15,8 +15,9 @@ from mtg_scanner.visual import PointMatcher, enhance
 CW, CH = 630, 880        # the straightened card the camera code hands over
 
 
-def webcam(card, rng, height=300, glare=0, foil=0.0):
-    """A webcam photo of `card`, straightened as the app does it (corners found a pixel or two off)."""
+def webcam(card, rng, height=300, glare=0, foil=0.0, enhanced=True):
+    """A webcam photo of `card`, straightened as the app does it (corners found a pixel or two off),
+    and enhanced as the app does it before matching (unless enhanced=False)."""
     h = height
     w = int(h * 0.716)
     img = cv2.resize(card, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -42,8 +43,8 @@ def webcam(card, rng, height=300, glare=0, foil=0.0):
     j = (lambda: rng.uniform(-2.5, 2.5))
     src = np.float32([[j(), j()], [w - 1 + j(), j()], [w - 1 + j(), h - 1 + j()], [j(), h - 1 + j()]])
     dst = np.float32([[0, 0], [CW - 1, 0], [CW - 1, CH - 1], [0, CH - 1]])
-    return enhance(cv2.warpPerspective(img, cv2.getPerspectiveTransform(src, dst), (CW, CH),
-                                       borderMode=cv2.BORDER_REPLICATE))
+    img = cv2.warpPerspective(img, cv2.getPerspectiveTransform(src, dst), (CW, CH), borderMode=cv2.BORDER_REPLICATE)
+    return enhance(img) if enhanced else img
 
 
 CARDS = {seed: fake_card(seed) for seed in range(1, 9)}

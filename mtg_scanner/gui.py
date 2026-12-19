@@ -1480,7 +1480,7 @@ class App:
             try:
                 points = self.recognizer.points
                 feats = points.features(crop)
-                same = points.inliers(feats, last["points"]) >= SAME_CARD_POINTS
+                same = self._same_card(feats, last)
             except Exception:  # nosec B110 - can't tell: treat it as a different card
                 pass
             self.results.put(("swap", (not same, fp, last, feats if same else None)))
@@ -1499,10 +1499,18 @@ class App:
         if last and not last["ok"] and self.waiting_for_removal:
             self.set_status(self._still_failing(last["message"]), "error")
 
+    def _same_card(self, feats, last: dict) -> bool:
+        """Is this the card last read? Compared with how it looked then and lately (a foil's sheen
+        moves about, the light changes): any of them matching well enough says so."""
+        pm = self.recognizer.points
+        return any(pm.inliers(feats, ref) >= SAME_CARD_POINTS
+                   for ref in [last["points"]] + list(last.get("seen") or []) if ref is not None)
+
     def _swap_found(self, different: bool, fp, last, feats) -> None:
         self._swap_checking = False
         if feats is not None and last is self._last_scan:
-            last["points"] = feats                  # the same card: follow how it looks now (sheen, light)
+            # the same card: remember how it looks now too (sheen, light), next to how it looked
+            last["seen"] = (last.get("seen") or [])[-(SAME_CARD_LOOKS - 1):] + [feats]
         self._swap_checked = time.time()
         if not (self.waiting_for_removal and not self.busy and self.last_corners is not None):
             return                                  # the card was lifted away meanwhile
@@ -1611,7 +1619,7 @@ class App:
             try:
                 pm = self.recognizer.points
                 for feats in [points] + [pm.features(c) for c in crops[-SAME_CARD_LOOKS:]]:
-                    if pm.inliers(feats, skip_same["points"]) >= SAME_CARD_POINTS:
+                    if self._same_card(feats, skip_same):
                         post("same", skip_same)
                         return
             except Exception:  # nosec B110 - can't tell: read it

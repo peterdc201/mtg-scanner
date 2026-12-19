@@ -178,7 +178,6 @@ CREATE TABLE IF NOT EXISTS arts (
 );
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS pictures (key TEXT PRIMARY KEY, jpg BLOB NOT NULL);
-CREATE INDEX IF NOT EXISTS arts_by_name ON arts (name COLLATE NOCASE);
 """
 # Each card's small picture is kept too, in greyscale (about 7 KB, ~360 MB for every card), so the
 # cards a photo's fingerprint points to can be checked point by point straight away, on this PC:
@@ -236,13 +235,6 @@ class VisualIndex:
             self.db.executemany("INSERT OR REPLACE INTO pictures VALUES (?, ?)",
                                 [(r[0], r[9]) for r in rows if len(r) > 9 and r[9]])
             self.db.commit()
-
-    def printings(self, name: str) -> list[Candidate]:
-        """Every printing of a card (of this face of it) in the index."""
-        with self.lock:
-            rows = self.db.execute("SELECT key, scryfall_id, name, set_code, number, image_url FROM arts "
-                                   "WHERE name = ? COLLATE NOCASE", (name,)).fetchall()
-        return [Candidate(*r, 0.0) for r in rows]
 
     def picture_count(self) -> int:
         with self.lock:

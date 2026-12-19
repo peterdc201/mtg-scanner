@@ -71,8 +71,15 @@ class Pictures:
 
     def by_id(self, sid):
         n = int(sid[-1])
-        return {"id": sid, "name": "Card Five", "set": f"s{n}x", "collector_number": str((17, 203, 88, 141)[n - 1]),
-                "finishes": ["nonfoil"]}
+        return {"id": sid, "name": "Card Five", "set": f"s{n}x", "collector_number": str((17, 203, 88, 141, 9, 10)[n - 1]),
+                "finishes": ["nonfoil"], "games": ["paper"], "illustration_id": "art-a" if n < 5 else "art-b",
+                "image_uris": {"small": f"https://cards.scryfall.io/small/front/a/b/print{n}.jpg"}}
+
+    def prints_of(self, card):
+        """Its printings: four with the same art, one with other art, one only online."""
+        out = [self.by_id(f"print{n}") for n in (1, 2, 3, 4, 5, 6)]
+        out[-1]["games"] = ["mtgo"]
+        return out
 
     def image_path_for_url(self, url):
         n = int(url.rsplit("print", 1)[1][0])
@@ -87,18 +94,19 @@ class Pictures:
 
 @pytest.fixture
 def index(tmp_path):
+    """Like the real one: one printing per artwork (the rest come from Scryfall); the small
+    pictures of the others as if downloaded before."""
     idx = VisualIndex(tmp_path / "visual_index.db")
-    rows = []
-    for n in (1, 2, 3, 4):
-        small = cv2.resize(printing(n), (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
-        a, c, col = fingerprint(small)
-        rows.append((f"print{n}:0", f"print{n}", "Card Five", f"s{n}x", str(n),
-                     f"https://cards.scryfall.io/small/front/a/b/print{n}.jpg", a, c, col, stored_picture(small)))
-    idx.add_many(rows)
+    small = {n: cv2.resize(printing(n), (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA) for n in (1, 2, 3, 4)}
+    a, c, col = fingerprint(small[3])
+    idx.add_many([("print3:0", "print3", "Card Five", "s3x", "3",
+                   "https://cards.scryfall.io/small/front/a/b/print3.jpg", a, c, col, stored_picture(small[3]))])
+    for n in (1, 2, 4):
+        idx.add_picture_only(f"print{n}:0", small[n])
     return idx
 
 
-@pytest.mark.parametrize("n", [1, 3, 4])
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
 def test_the_printing_in_the_photo_is_the_one_found(index, tmp_path, n):
     rec = R.Recognizer(Pictures(tmp_path), index)
     sets = {rec.identify(photo(n, seed)).card["set"] for seed in (4, 5)}
@@ -111,7 +119,7 @@ def test_printings_it_cant_tell_apart_need_checking_and_your_pick_is_kept(index,
     rec.printing_chooser.choose = lambda img, refs, pool=None: ("print1:0", ["print2:0"])
     result = rec.identify(photo(1, 6))
     assert result.card["set"] == "s1x" and result.reading.confidence == "medium"
-    assert "the set could also be S2X #2" in result.reading.notes
+    assert "the set could also be S2X #203" in result.reading.notes
     rec.preferred["card five"] = "print2"               # you picked that one before (Choose printing)
     assert rec.identify(photo(1, 7)).card["set"] == "s2x"
     rec.preferred["card five"] = "print4"               # one the photo can tell apart: not taken

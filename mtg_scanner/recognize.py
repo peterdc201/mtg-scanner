@@ -26,7 +26,7 @@ import numpy as np
 from .identify import CardReading
 from .scryfall import LANGUAGE_NAMES, language_code, with_english_prices
 from .printing import MAX_PRINTINGS, PrintingChooser
-from .visual import PointMatcher, VisualIndex, card_pictures, enhance
+from .visual import Candidate, PointMatcher, VisualIndex, card_pictures, enhance
 
 SURE_POINTS = 25         # this many matching points, well clear of the runner-up = sure
 CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up's points
@@ -81,6 +81,7 @@ class Recognizer:
         self._cards: OrderedDict[str, dict] = OrderedDict()   # cards looked up this session
         self.printing_chooser = PrintingChooser()
         self._downloads = ThreadPoolExecutor(max_workers=6, thread_name_prefix="pictures")
+        self._same_art: OrderedDict[str, list] = OrderedDict()   # artwork -> its printings, this session
         # the printing you picked for a card, by name: when the photo can't tell its printings
         # apart, that one is taken (so the same card comes out the same every time)
         self.preferred: dict[str, str] = {}
@@ -359,14 +360,14 @@ class Recognizer:
         if self.index is None:
             return best, []
         try:
-            prints = self.index.printings(best.name)
+            prints = self._printings_with_art(best)
             if len(prints) < 2:
                 return best, []
             # the printings with this art: they all match the photo well (other art hardly at all)
             ranked, way = self._rank_local(photo, prints)
             if not ranked or ranked[0].points < MIN_POINTS:
                 return best, []
-            alike = [m for m in ranked if m.points >= max(MIN_POINTS, 0.3 * ranked[0].points)][:MAX_PRINTINGS]
+            alike = [m for m in ranked if m.points >= MIN_POINTS][:MAX_PRINTINGS]
             info = {c.key: c for c in prints}
             pick = alike[0]
             close: list = []
@@ -393,6 +394,36 @@ class Recognizer:
             return Match(best.points, pick.key, pick.scryfall_id, pick.name, pick.normal_url), close
         except Exception:
             return best, []                   # (then the picture's own pick stands)
+
+    def _printings_with_art(self, best: Match) -> list:
+        """Every paper printing that has the matched card's very artwork. The picture index keeps
+        one printing per artwork, so the rest are asked of Scryfall (once per artwork a session)."""
+        card = self._card(best.scryfall_id)
+        if not card:
+            return []
+        face = int(best.key.rsplit(":", 1)[1]) if ":" in best.key else 0
+
+        def art(c):
+            faces = c.get("card_faces") or []
+            if not c.get("image_uris") and face < len(faces):
+                c = faces[face]
+            return c.get("illustration_id"), c.get("name"), (c.get("image_uris") or {}).get("small")
+        ill, name, _ = art(card)
+        if not ill:
+            return []
+        if ill in self._same_art:
+            self._same_art.move_to_end(ill)
+            return self._same_art[ill]
+        out = []
+        for p in self.scryfall.prints_of(card):
+            p_ill, p_name, small = art(p)
+            if p_ill == ill and small and "paper" in (p.get("games") or ["paper"]):
+                out.append(Candidate(f"{p['id']}:{face}", p["id"], p_name or name, p.get("set", ""),
+                                     p.get("collector_number", ""), small, 0.0))
+        self._same_art[ill] = out
+        while len(self._same_art) > 500:
+            self._same_art.popitem(last=False)
+        return out
 
     def _by_picture(self, img, photo, best: Match, reader, raw=None) -> Result | None:
         """The result for a card the picture is sure of (None if Scryfall doesn't know it)."""

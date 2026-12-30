@@ -16,7 +16,7 @@ from .decks import BOARD_LABEL, FORMATS, Decks, import_decklist, looks_like_deck
 from .tags import ALL_TAGS, TAGS
 
 STATUS = {  # status -> (label, table tag)
-    "have": ("✓ Have", "ok"),
+    "have": ("✓ Have", "plain"),     # (owned: plain text; only what needs doing stands out)
     "basic": ("Basic land", "muted"),
     "in_use": ("⇄ In another deck", "warn"),
     "partial": ("◐ Some", "warn"),
@@ -87,9 +87,9 @@ class DecksTab(ctk.CTkFrame):
         self.tag_row.pack(fill="x", pady=(10, 0))
 
         self.table = T.Table(body, [
-            ("qty", "QTY", 44, "center", False), ("name", "NAME", 190, "w", True),
-            ("type", "TYPE", 160, "w", True), ("have", "HAVE", 60, "center", False),
-            ("status", "STATUS", 140, "w", False), ("price", self.app.prices.code, 62, "e", False)])
+            ("qty", "Qty", 44, "center", False), ("name", "Name", 190, "w", True),
+            ("type", "Type", 160, "w", True), ("have", "Have", 60, "center", False),
+            ("status", "Status", 140, "w", False), ("price", self.app.prices.code, 62, "e", False)])
         self.table.pack(fill="both", expand=True, pady=(12, 0))
         self.table.on_select(self.on_select_line)
         self.table.tree.bind("<Delete>", lambda e: self.remove_line())
@@ -124,8 +124,8 @@ class DecksTab(ctk.CTkFrame):
         self.search.bind("<KeyRelease>", lambda e: self._debounced_search())
         self.search.bind("<Return>", lambda e: self.search_cards())
 
-        self.results = T.Table(body, [("name", "NAME", 140, "w", True), ("own", "OWN", 50, "center", False),
-                                      ("free", "FREE", 46, "center", False)])
+        self.results = T.Table(body, [("name", "Name", 140, "w", True), ("own", "Own", 50, "center", False),
+                                      ("free", "Free", 46, "center", False)])
         self.results.pack(fill="both", expand=True, pady=(8, 0))
         self.results.on_select(self.on_select_result)
         self.results.on_double(lambda: self.add_result("main"))
@@ -219,7 +219,7 @@ class DecksTab(ctk.CTkFrame):
             if l.board != board:
                 board = l.board
                 n = sum(x.quantity for x in lines if x.board == board)
-                self.table.add_header(f"h-{board}", ("", f"{BOARD_LABEL[board].upper()}  ·  {n}", "", "", "", ""))
+                self.table.add_header(f"h-{board}", ("", f"{BOARD_LABEL[board]}  ·  {n}", "", "", "", ""))
             label, tag = STATUS[l.status]
             if l.status == "in_use":
                 label = f"⇄ In other deck ({l.used_elsewhere})"

@@ -85,11 +85,11 @@ class CollectionTab(ctk.CTkFrame):
                       command=lambda _: self.refresh(), width=110).pack(side="left")
 
         self.table = T.Table(body, [
-            ("qty", "QTY", 44, "center", False), ("name", "NAME", 200, "w", True),
-            ("type", "TYPE", 170, "w", True), ("set", "SET", 52, "center", False),
-            ("num", "#", 48, "center", False), ("foil", "FOIL", 44, "center", False),
-            ("cond", "COND", 54, "center", False), ("binder", "BINDER", 100, "w", False),
-            ("decks", "IN DECKS", 84, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True)
+            ("qty", "Qty", 44, "center", False), ("name", "Name", 200, "w", True),
+            ("type", "Type", 170, "w", True), ("set", "Set", 52, "center", False),
+            ("num", "#", 48, "center", False), ("foil", "Foil", 44, "center", False),
+            ("cond", "Cond.", 54, "center", False), ("binder", "Binder", 100, "w", False),
+            ("decks", "In decks", 84, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True)
         self.table.pack(fill="both", expand=True)
         self.table.on_select(self.on_select)
         tree = self.table.tree

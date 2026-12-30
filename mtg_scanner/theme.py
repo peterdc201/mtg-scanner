@@ -8,38 +8,43 @@ from tkinter import ttk
 import customtkinter as ctk
 from PIL import Image, ImageDraw
 
-BG = "#0e1014"
-PANEL = "#161920"
-SURFACE = "#1e222b"
-STRIPE = "#1a1d25"
-BORDER = "#2a2f3a"
-TEXT = "#e8eaf0"
-MUTED = "#8a92a6"
+# Plain, neutral greys (no blue cast): the cards' own colours are the colour on screen
+BG = "#111214"
+PANEL = "#18191c"
+SURFACE = "#222327"
+STRIPE = "#1c1d20"
+BORDER = "#2c2d32"
+TEXT = "#e6e6e3"
+MUTED = "#8d8e93"
+SELECTED = "#34363b"        # the chosen part of a switcher, the chosen row of a table
+SELECTED_HOVER = "#3d3f45"
+RADIUS = 6
 # The colour of buttons, switches, selections and progress bars. Users pick one in Settings.
 #   accent / hover: filled buttons etc.   text: writing on them   soft / tint: tag chips
 #   seg / seg_hover: the selected part of a segmented control (light text sits on it)
 #   deep: a darker shade light text stays readable on
 ACCENTS = {
     "Purple": dict(accent="#7c5cff", hover="#6747f0", text="#ffffff", soft="#2a2350", tint="#c9bcff",
-                   seg="#7c5cff", seg_hover="#6747f0", deep="#5b44c9"),
+                   seg=SELECTED, seg_hover=SELECTED_HOVER, deep="#5b44c9"),
     "Blue": dict(accent="#3b82f6", hover="#2563eb", text="#ffffff", soft="#1a2a47", tint="#b4d0ff",
-                 seg="#3b82f6", seg_hover="#2563eb", deep="#2c5fb8"),
+                 seg=SELECTED, seg_hover=SELECTED_HOVER, deep="#2c5fb8"),
     "Green": dict(accent="#22a55a", hover="#1b8a4a", text="#ffffff", soft="#173325", tint="#a6e9c0",
-                  seg="#22a55a", seg_hover="#1b8a4a", deep="#1d7a45"),
+                  seg=SELECTED, seg_hover=SELECTED_HOVER, deep="#1d7a45"),
     "Red": dict(accent="#e5484d", hover="#c93a3f", text="#ffffff", soft="#3a1c21", tint="#ffc0c3",
-                seg="#e5484d", seg_hover="#c93a3f", deep="#a8363a"),
+                seg=SELECTED, seg_hover=SELECTED_HOVER, deep="#a8363a"),
     "White": dict(accent="#eceef3", hover="#c9cdd6", text="#14161b", soft="#2c3038", tint="#f6f7fa",
-                  seg="#4b5263", seg_hover="#5a6274", deep="#4b5263"),
+                  seg=SELECTED, seg_hover=SELECTED_HOVER, deep="#4b5263"),
 }
-ACCENT_NAME = "Purple"
-ACCENT = ACCENTS["Purple"]["accent"]
-ACCENT_HOVER = ACCENTS["Purple"]["hover"]
-ACCENT_TEXT = ACCENTS["Purple"]["text"]
-ACCENT_SOFT = ACCENTS["Purple"]["soft"]
-ACCENT_TINT = ACCENTS["Purple"]["tint"]
-ACCENT_SEG = ACCENTS["Purple"]["seg"]
-ACCENT_SEG_HOVER = ACCENTS["Purple"]["seg_hover"]
-ACCENT_DEEP = ACCENTS["Purple"]["deep"]
+DEFAULT_ACCENT = "White"
+ACCENT_NAME = DEFAULT_ACCENT
+ACCENT = ACCENTS[DEFAULT_ACCENT]["accent"]
+ACCENT_HOVER = ACCENTS[DEFAULT_ACCENT]["hover"]
+ACCENT_TEXT = ACCENTS[DEFAULT_ACCENT]["text"]
+ACCENT_SOFT = ACCENTS[DEFAULT_ACCENT]["soft"]
+ACCENT_TINT = ACCENTS[DEFAULT_ACCENT]["tint"]
+ACCENT_SEG = ACCENTS[DEFAULT_ACCENT]["seg"]
+ACCENT_SEG_HOVER = ACCENTS[DEFAULT_ACCENT]["seg_hover"]
+ACCENT_DEEP = ACCENTS[DEFAULT_ACCENT]["deep"]
 OK = "#2fd17c"
 BUSY = "#f5a524"
 ERROR = "#ff5c6c"
@@ -81,23 +86,23 @@ def rounded(img: Image.Image, radius: int, bg: str = PANEL) -> Image.Image:
 
 # ------------------------------------------------------------- widgets
 def panel(master, **kw) -> ctk.CTkFrame:
-    return ctk.CTkFrame(master, fg_color=PANEL, corner_radius=18, border_width=1, border_color=BORDER, **kw)
+    return ctk.CTkFrame(master, fg_color=PANEL, corner_radius=RADIUS + 2, border_width=0, **kw)
 
 
 def button(master, text, command, primary=False, danger=False, **kw) -> ctk.CTkButton:
     if primary:
         style = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ACCENT_TEXT)
     elif danger:
-        style = dict(fg_color=SURFACE, hover_color="#3a1d24", text_color=ERROR, border_width=1, border_color=BORDER)
+        style = dict(fg_color=SURFACE, hover_color="#3a2124", text_color=ERROR, border_width=0)
     else:
-        style = dict(fg_color=SURFACE, hover_color=BORDER, text_color=TEXT, border_width=1, border_color=BORDER)
-    kw.setdefault("height", 36)
-    return ctk.CTkButton(master, text=text, command=command, corner_radius=10,
+        style = dict(fg_color=SURFACE, hover_color=SELECTED_HOVER, text_color=TEXT, border_width=0)
+    kw.setdefault("height", 34)
+    return ctk.CTkButton(master, text=text, command=command, corner_radius=RADIUS,
                          font=F(13, "bold" if primary else "normal"), **style, **kw)
 
 
 def section(master, text) -> ctk.CTkLabel:
-    return ctk.CTkLabel(master, text=text.upper(), font=F(11, "bold"), text_color=MUTED)
+    return ctk.CTkLabel(master, text=text, font=F(12), text_color=MUTED)
 
 
 def title(master, text, size=18) -> ctk.CTkLabel:
@@ -106,36 +111,70 @@ def title(master, text, size=18) -> ctk.CTkLabel:
 
 def switch(master, text, variable, command=None) -> ctk.CTkSwitch:
     return ctk.CTkSwitch(master, text=text, variable=variable, command=command, progress_color=ACCENT,
-                         button_color="#fff", button_hover_color="#ddd", fg_color=BORDER,
+                         button_color="#f2f2f0", button_hover_color="#d8d8d5", fg_color=SELECTED,
+                         switch_width=34, switch_height=18,
                          font=F(13), text_color=TEXT)
 
 
 def segmented(master, values, variable=None, command=None, **kw) -> ctk.CTkSegmentedButton:
     return ctk.CTkSegmentedButton(master, values=values, variable=variable, command=command,
-                                  font=F(12, "bold"), selected_color=ACCENT_SEG, selected_hover_color=ACCENT_SEG_HOVER,
-                                  unselected_color=SURFACE, unselected_hover_color=BORDER, fg_color=SURFACE,
-                                  text_color=TEXT, corner_radius=8, height=kw.pop("height", 30), **kw)
+                                  font=F(12), selected_color=ACCENT_SEG, selected_hover_color=ACCENT_SEG_HOVER,
+                                  unselected_color=SURFACE, unselected_hover_color=SELECTED_HOVER, fg_color=SURFACE,
+                                  text_color=TEXT, corner_radius=RADIUS, height=kw.pop("height", 30), **kw)
+
+
+class TabBar(ctk.CTkFrame):
+    """Tabs as plain words; the open one is bright, with a line under it."""
+    def __init__(self, master, values, variable: tk.StringVar, command=None):
+        super().__init__(master, fg_color="transparent")
+        self.variable, self.command, self.tabs = variable, command, {}
+        for v in values:
+            box = ctk.CTkFrame(self, fg_color="transparent")
+            box.pack(side="left", padx=(0, 6))
+            b = ctk.CTkButton(box, text=v, width=len(v) * 9 + 28, height=32, corner_radius=RADIUS,
+                              fg_color="transparent",
+                              hover_color=SURFACE, font=F(15), command=lambda v=v: self._pick(v))
+            b.pack(padx=4)
+            line = ctk.CTkFrame(box, width=1, height=2, corner_radius=1, fg_color="transparent")
+            line.pack(fill="x", padx=12)
+            self.tabs[v] = (b, line)
+        variable.trace_add("write", lambda *_: self._show())
+        self._show()
+
+    def _pick(self, v):
+        if self.command:
+            self.command(v)
+        else:
+            self.variable.set(v)
+
+    def _show(self):
+        for v, (b, line) in self.tabs.items():
+            on = v == self.variable.get()
+            b.configure(text_color=TEXT if on else MUTED, font=F(15, "bold" if on else "normal"))
+            line.configure(fg_color=TEXT if on else "transparent")
 
 
 def option_menu(master, values, variable=None, command=None, width=120) -> ctk.CTkOptionMenu:
-    return ctk.CTkOptionMenu(master, values=values, variable=variable, command=command, width=width, height=36,
-                             corner_radius=10, fg_color=SURFACE, button_color=SURFACE, button_hover_color=BORDER,
+    return ctk.CTkOptionMenu(master, values=values, variable=variable, command=command, width=width, height=34,
+                             corner_radius=RADIUS, fg_color=SURFACE, button_color=SURFACE,
+                             button_hover_color=SELECTED_HOVER,
                              text_color=TEXT, font=F(13), dropdown_fg_color=SURFACE,
                              dropdown_text_color=TEXT, dropdown_hover_color=BORDER, dropdown_font=F(13))
 
 
 def entry(master, placeholder="", **kw) -> ctk.CTkEntry:
-    return ctk.CTkEntry(master, placeholder_text=placeholder, height=kw.pop("height", 36), corner_radius=10,
+    return ctk.CTkEntry(master, placeholder_text=placeholder, height=kw.pop("height", 34), corner_radius=RADIUS,
                         fg_color=SURFACE, border_color=BORDER, text_color=TEXT,
                         placeholder_text_color=MUTED, font=F(13), **kw)
 
 
 class StatTile(ctk.CTkFrame):
+    """A figure and what it is, written plainly (no box around it)."""
     def __init__(self, master, label, color=TEXT):
-        super().__init__(master, fg_color=SURFACE, corner_radius=12)
-        ctk.CTkLabel(self, text=label, font=F(11), text_color=MUTED).pack(anchor="w", padx=14, pady=(10, 0))
-        self.value = ctk.CTkLabel(self, text="–", font=F(20, "bold"), text_color=color)
-        self.value.pack(anchor="w", padx=14, pady=(0, 10))
+        super().__init__(master, fg_color="transparent")
+        ctk.CTkLabel(self, text=label, font=F(12), text_color=MUTED, height=18).pack(anchor="w")
+        self.value = ctk.CTkLabel(self, text="–", font=F(17, "bold"), text_color=color, height=24)
+        self.value.pack(anchor="w")
 
     def set(self, text, color=None):
         self.value.configure(text=text, **({"text_color": color} if color else {}))
@@ -149,7 +188,7 @@ def stat_row(master, specs) -> dict[str, StatTile]:
     tiles = {}
     for i, (key, label, color) in enumerate(specs):
         t = StatTile(row, label, color)
-        t.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 5, 0 if i == len(specs) - 1 else 5))
+        t.grid(row=0, column=i, sticky="w", padx=(0 if i == 0 else 4, 0))
         tiles[key] = t
     return tiles
 
@@ -166,10 +205,10 @@ def _style_tables(force: bool = False) -> None:
     style.theme_use("clam")
     style.layout("Card.Treeview", [("Card.Treeview.treearea", {"sticky": "nswe"})])
     style.configure("Card.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
-                    rowheight=32, borderwidth=0, font=(_family, 11))
+                    rowheight=30, borderwidth=0, font=(_family, 11))
     style.map("Card.Treeview", background=[("selected", ACCENT_SEG)], foreground=[("selected", "#fff")])
     style.configure("Card.Treeview.Heading", background=PANEL, foreground=MUTED, borderwidth=0,
-                    relief="flat", font=(_family, 10, "bold"), padding=(6, 8))
+                    relief="flat", font=(_family, 10), padding=(6, 6))
     style.map("Card.Treeview.Heading", background=[("active", PANEL)])
     _styled = True
 
@@ -178,8 +217,8 @@ def set_accent(name: str) -> None:
     """Switch the accent colour for everything built from now on (see recolor for what's on screen)."""
     global ACCENT_NAME, ACCENT, ACCENT_HOVER, ACCENT_TEXT, ACCENT_SOFT, ACCENT_TINT, ACCENT_SEG, \
         ACCENT_SEG_HOVER, ACCENT_DEEP
-    p = ACCENTS.get(name) or ACCENTS["Purple"]
-    ACCENT_NAME = name if name in ACCENTS else "Purple"
+    p = ACCENTS.get(name) or ACCENTS[DEFAULT_ACCENT]
+    ACCENT_NAME = name if name in ACCENTS else DEFAULT_ACCENT
     ACCENT, ACCENT_HOVER, ACCENT_TEXT = p["accent"], p["hover"], p["text"]
     ACCENT_SOFT, ACCENT_TINT, ACCENT_SEG, ACCENT_SEG_HOVER = p["soft"], p["tint"], p["seg"], p["seg_hover"]
     ACCENT_DEEP = p["deep"]
@@ -197,7 +236,7 @@ _OPTION_ROLES = {
 
 def recolor(root, old_name: str) -> None:
     """Repaint every widget on screen that uses the old accent colour (only those)."""
-    old, new = ACCENTS.get(old_name) or ACCENTS["Purple"], ACCENTS[ACCENT_NAME]
+    old, new = ACCENTS.get(old_name) or ACCENTS[DEFAULT_ACCENT], ACCENTS[ACCENT_NAME]
     if old is new:
         return
 
@@ -247,11 +286,11 @@ class Table(ctk.CTkFrame):
             self.tree.heading(key, text=label, anchor=anchor)
             self.tree.column(key, width=width, minwidth=min(width, 40), stretch=stretch, anchor=anchor)
         for tag, kw in {"odd": {"background": PANEL}, "even": {"background": STRIPE},
-                        "header": {"background": BG, "foreground": MUTED, "font": (_family, 10, "bold")},
+                        "header": {"background": PANEL, "foreground": MUTED, "font": (_family, 10, "bold")},
                         "ok": {"foreground": OK}, "warn": {"foreground": BUSY},
                         "bad": {"foreground": ERROR}, "muted": {"foreground": MUTED}}.items():
             self.tree.tag_configure(tag, **kw)
-        sb = ctk.CTkScrollbar(self, command=self.tree.yview, button_color=BORDER,
+        sb = ctk.CTkScrollbar(self, command=self.tree.yview, button_color=SURFACE, width=10,
                               button_hover_color=MUTED, fg_color="transparent")
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -364,7 +403,7 @@ def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=(), 
     if top:
         top(body)
     box = ctk.CTkTextbox(body, fg_color=SURFACE, text_color=TEXT, font=(_family, 12),
-                         corner_radius=10, border_width=1, border_color=BORDER)
+                         corner_radius=RADIUS, border_width=0)
     box.pack(fill="both", expand=True)
     win.box = box
     box.insert("1.0", text)

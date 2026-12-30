@@ -58,7 +58,7 @@ class PriceChart(ctk.CTkFrame):
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x")
-        self.title = ctk.CTkLabel(top, text="VALUE HISTORY", font=T.F(11, "bold"), text_color=T.MUTED, anchor="w")
+        self.title = ctk.CTkLabel(top, text="Value history", font=T.F(12), text_color=T.MUTED, anchor="w")
         self.title.pack(side="left", fill="x", expand=True)
         self.on_close = None
         self.close_btn = ctk.CTkButton(top, text="✕", width=22, height=22, corner_radius=6, fg_color="transparent",
@@ -94,7 +94,7 @@ class PriceChart(ctk.CTkFrame):
         except Exception:      # nosec B110 - a chart must never break the tab
             title, pts = "VALUE HISTORY", []
         self.full_title = title
-        self.title.configure(text=(title if len(title) <= 17 else title[:16].rstrip() + "…").upper())
+        self.title.configure(text=title if len(title) <= 17 else title[:16].rstrip() + "…")
         self.points = pts
         if pts:
             self.value.configure(text=self.money(pts[-1][1]))

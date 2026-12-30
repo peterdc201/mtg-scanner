@@ -33,9 +33,9 @@ class Market:
 
 
 MARKETS = [
-    Market("TCGplayer (USD)", "TCGPLAYER", "USD", "price_usd", "price_usd_foil", "usd", "usd_foil"),
-    Market("Cardmarket (EUR)", "CARDMARKET", "EUR", "price_eur", "price_eur_foil", "eur", "eur_foil"),
-    Market("Cardhoarder (MTGO, tix)", "CARDHOARDER", TIX, "price_tix", "", "tix", ""),
+    Market("TCGplayer (USD)", "TCGplayer", "USD", "price_usd", "price_usd_foil", "usd", "usd_foil"),
+    Market("Cardmarket (EUR)", "Cardmarket", "EUR", "price_eur", "price_eur_foil", "eur", "eur_foil"),
+    Market("Cardhoarder (MTGO, tix)", "Cardhoarder", TIX, "price_tix", "", "tix", ""),
 ]
 BY_LABEL = {m.label: m for m in MARKETS}
 

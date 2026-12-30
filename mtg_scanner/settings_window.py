@@ -23,14 +23,12 @@ class SettingsWindow:
         body.pack(fill="both", expand=True, padx=24, pady=20)
         T.title(body, "Settings", 18).pack(anchor="w")
 
-        T.section(body, "Button colour").pack(anchor="w", pady=(14, 4))
-        ctk.CTkLabel(body, text="The colour of buttons, switches, selections and progress bars.",
-                     font=T.F(12), text_color=T.MUTED, anchor="w").pack(fill="x", pady=(0, 10))
+        T.section(body, "Button colour").pack(anchor="w", pady=(14, 6))
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x")
         self.swatches: dict[str, ctk.CTkButton] = {}
         for name in T.ACCENTS:
-            b = ctk.CTkButton(row, text=name, width=84, height=52, corner_radius=12, font=T.F(13, "bold"),
+            b = ctk.CTkButton(row, text=name, width=76, height=32, corner_radius=T.RADIUS, font=T.F(12),
                               command=lambda n=name: self.pick(n))
             b.pack(side="left", padx=(0, 8))
             self.swatches[name] = b
@@ -55,6 +53,10 @@ class SettingsWindow:
                                 "(Printings only ever made in foil are still marked foil.)",
                      font=T.F(11), text_color=T.MUTED, anchor="w", wraplength=520, justify="left").pack(fill="x", pady=(4, 0))
 
+        T.section(body, "Local AI").pack(anchor="w", pady=(20, 6))
+        T.switch(body, "Shut down the local AI (Ollama) when I close the scanner", app.close_ai,
+                 app._close_ai_changed).pack(anchor="w")
+
         T.section(body, "Prices").pack(anchor="w", pady=(20, 6))
         self.daily_var = tk.BooleanVar(value=app.settings.get("daily_prices", True))
         T.switch(body, "Update prices once a day (for the price history graph)", self.daily_var,
@@ -63,7 +65,8 @@ class SettingsWindow:
         self.adv_var = tk.BooleanVar(value=bool(app.settings.get("advanced")))
         ctk.CTkCheckBox(body, text="Show advanced settings (webcam controls, picture upscaling)",
                         variable=self.adv_var, command=self._toggle_advanced, font=T.F(13), text_color=T.TEXT,
-                        fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, border_color=T.BORDER,
+                        fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, border_color=T.SELECTED_HOVER,
+                        corner_radius=4, border_width=2, checkbox_width=20, checkbox_height=20,
                         checkmark_color=T.ACCENT_TEXT).pack(anchor="w", pady=(20, 0))
         self.adv: ctk.CTkScrollableFrame | None = None
         self._pending: dict[str, str] = {}
@@ -90,7 +93,7 @@ class SettingsWindow:
         for name, b in self.swatches.items():
             p, chosen = T.ACCENTS[name], name == T.ACCENT_NAME
             b.configure(fg_color=p["accent"], hover_color=p["hover"], text_color=p["text"],
-                        text=f"✓ {name}" if chosen else name, border_width=3 if chosen else 0,
+                        text=f"✓ {name}" if chosen else name, border_width=2 if chosen else 0,
                         border_color=T.TEXT if name != "White" else "#7c818f")
 
     def pick(self, name: str) -> None:

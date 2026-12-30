@@ -71,7 +71,7 @@ pip install -r requirements.txt -c constraints.txt
 - If Ollama is already installed, it starts it and only downloads the model.
 - Closing the window stops the download. Next time it continues where it stopped.
 
-**Starting and stopping:** you don't need to start Ollama yourself. If it's installed but not running, the scanner starts it when it opens (the header shows "Starting local AI…" for a few seconds). When you close the scanner it shuts Ollama down completely, so nothing AI-related keeps running or using memory. If you also use Ollama for other things, turn off **"Shut down the local AI (Ollama) when I close the scanner"** on the Scan tab. Ollama then keeps running, but the scanner still unloads its model so the memory is freed.
+**Starting and stopping:** you don't need to start Ollama yourself. If it's installed but not running, the scanner starts it when it opens (the header shows "Starting local AI…" for a few seconds). When you close the scanner it shuts Ollama down completely, so nothing AI-related keeps running or using memory. If you also use Ollama for other things, turn off **"Shut down the local AI (Ollama) when I close the scanner"** in Settings (⚙). Ollama then keeps running, but the scanner still unloads its model so the memory is freed.
 
 On Windows, Ollama normally also starts by itself when you log in. If you only want it running while the scanner is open, turn that off in **Task Manager → Startup apps → Ollama → Disable**.
 
@@ -89,7 +89,7 @@ How fast it is depends on your PC:
 
 **The AI model:** the scanner uses **Qwen3-VL**, a free, open model (Apache 2.0 licence) from Alibaba's Qwen team that is especially good at reading text in pictures: card names, set codes, collector numbers and foreign-language cards. It runs entirely on your PC through Ollama.
 
-**Upgrading from the older model:** if you set up the local AI before, the header shows **⬆ Get the newer AI**. Press it to download Qwen3-VL. If your Ollama is too old for it, the setup updates Ollama first (Windows) or opens the download page (Mac/Linux). Afterwards it offers to delete the old model (qwen2.5vl) to free its disk space.
+**Upgrading from the older model:** if you set up the local AI before, the header shows **Get the newer AI**. Press it to download Qwen3-VL. If your Ollama is too old for it, the setup updates Ollama first (Windows) or opens the download page (Mac/Linux). Afterwards it offers to delete the old model (qwen2.5vl) to free its disk space.
 
 Other vision models also work, for example `qwen2.5vl`, `gemma3`, `llama3.2-vision` or `minicpm-v`. The app uses the first one it finds installed, or the one you name with `--model`.
 
@@ -135,7 +135,7 @@ Notes:
 
 Click **⚙** at the top (next to the tabs):
 
-- **Button colour:** pick **Purple**, **Blue**, **Green**, **Red** or **White**. It changes straight away and is remembered. Only the coloured parts change: buttons, switches, the selected tab or option, selected rows and progress bars. Text, prices, and the green/red status colours stay as they are.
+- **Button colour:** **White** (the default), **Purple**, **Blue**, **Green** or **Red**. It changes straight away and is remembered. Only the coloured parts change: the main buttons, switches and progress bars. Text, prices, and the green/red status colours stay as they are.
 - **Scan sounds:** a short sound for each scan. Rising notes: added. One note: found. Falling notes: please check it. Low buzz: not recognised. On by default.
 - **Use the AI when the picture can't tell:** on by default. Switch it off to recognise cards by picture matching only (it needs the picture index; see *Picture matching*). Cards the picture can't match are then reported as not recognised, so you can add them with *Add by name…*. The AI isn't loaded in the background while it's off.
 - **Detect foils automatically:** on by default. Switch it off and the scan never turns *Foil* on by itself (neither the picture's sheen check nor the AI): you decide with the *Foil* switch. Printings that were only ever made in foil are still marked foil, from Scryfall's card data.
@@ -162,9 +162,9 @@ The app can update itself from its GitHub repository, so you don't need to downl
 It needs no GitHub account or key. (Older versions asked for a key while the repository was private; the app deletes a saved key once it has updated.)
 
 Each time the app starts, it checks GitHub (turn this off by clicking **⟳** at the top, next to the tabs). When there's a new version:
-- the **⟳** button turns into a purple **⬆**;
+- the **⟳** button turns into **Update**;
 - click it to see what's new, then **Update now**. The program (from Setup, or one you built with `build_windows.bat`) downloads the new ready-made program from GitHub, about 100 MB, and checks its SHA-256 fingerprint; a download that doesn't match is thrown away. An app run from its code with Python downloads the new code instead, which takes seconds. You can keep scanning while it works;
-- when the button shows **↻**, click **Restart now**. The new version takes the old one's place and starts.
+- when the button shows **Restart to update**, click it, then **Restart now**. The new version takes the old one's place and starts.
 
 Your collection and settings aren't touched by updates. If an update fails, your current version keeps working, and the details are in `update\update-log.txt` in the `.mtg_scanner` folder. Windows may show "Windows protected your PC" again after an update, because every new build is a new unsigned program.
 
@@ -275,7 +275,7 @@ Every card is tagged automatically using **Scryfall's tags**, so you can find ca
 - **Makes tokens** is worked out from the card's rules text (Scryfall has no single tag for it).
 - **Keywords** such as Flying, Trample, Deathtouch, Delve or Proliferate come from Scryfall's card data.
 
-Tags appear as purple chips (keywords in grey) under the card preview. In **Collection**, the **Tag** menu filters the list (with a count per tag), and the search box also matches tags and keywords. In **Decks**, the **Roles** row shows how many cards fill each role (click one to filter the add panel by it), and in **All cards** mode picking a tag lists the most-played cards on Scryfall with that role, e.g. Board wipe → Blasphemous Act, Cyclonic Rift, Toxic Deluge…
+Tags appear as small chips (keywords in grey) under the card preview. In **Collection**, the **Tag** menu filters the list (with a count per tag), and the search box also matches tags and keywords. In **Decks**, the **Roles** row shows how many cards fill each role (click one to filter the add panel by it), and in **All cards** mode picking a tag lists the most-played cards on Scryfall with that role, e.g. Board wipe → Blasphemous Act, Cyclonic Rift, Toxic Deluge…
 
 Tagging runs in the background (progress shows in the header). Scryfall allows only about two searches a second, so the first run on a large collection takes a few minutes (roughly a minute per 60 different cards). After that only newly added cards are tagged. **Re-check tags** in the Collection tab redoes all of them, for example after Scryfall updates its tags.
 

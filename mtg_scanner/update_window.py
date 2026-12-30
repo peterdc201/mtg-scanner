@@ -155,15 +155,15 @@ class UpdateButton:
     def refresh(self) -> None:
         u = self.updates
         if u.state == AVAILABLE:
-            text, primary, width = "⬆", True, 36
+            text, primary, width = "Update", True, 72
         elif u.state == WORKING:
             text, primary, width = f"{int((u.fraction or 0) * 100)}%", False, 48
         elif u.state == READY:
-            text, primary, width = "↻", True, 36
+            text, primary, width = "Restart to update", True, 136
         else:
             text, primary, width = "⟳", False, 36
         style = dict(fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, text_color=T.ACCENT_TEXT) if primary else \
-            dict(fg_color=T.SURFACE, hover_color=T.BORDER, text_color=T.TEXT)
+            dict(fg_color=T.SURFACE, hover_color=T.SELECTED_HOVER, text_color=T.TEXT)
         self.btn.configure(text=text, width=width, **style)
 
 

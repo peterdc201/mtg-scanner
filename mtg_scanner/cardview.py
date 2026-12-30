@@ -56,11 +56,11 @@ class CardView(ctk.CTkFrame):
         wrap = image_size[0] + 20
 
         self.image = ctk.CTkLabel(self, text=empty_text, text_color=T.MUTED, font=T.F(12),
-                                  width=image_size[0], height=image_size[1], fg_color=T.SURFACE, corner_radius=14)
+                                  width=image_size[0], height=image_size[1], fg_color=T.SURFACE, corner_radius=T.RADIUS + 2)
         self.image.pack()
-        self.flip_btn = ctk.CTkButton(self.image, text="⟲  Flip", width=70, height=26, corner_radius=13,
-                                      font=T.F(11, "bold"), fg_color="#1b1a22", hover_color=T.ACCENT_DEEP,
-                                      border_width=1, border_color=T.BORDER, text_color=T.TEXT,
+        self.flip_btn = ctk.CTkButton(self.image, text="Flip", width=56, height=26, corner_radius=T.RADIUS,
+                                      font=T.F(12), fg_color="#1d1e21", hover_color=T.SELECTED_HOVER,
+                                      border_width=0, text_color=T.TEXT,
                                       command=self.flip)
 
         row = ctk.CTkFrame(self, fg_color="transparent")
@@ -78,8 +78,8 @@ class CardView(ctk.CTkFrame):
         set_row.pack(fill="x", pady=(2, 0))
         self.set = ctk.CTkLabel(set_row, text="", font=T.F(11 if compact else 12), text_color=T.MUTED, anchor="w")
         self.set.pack(side="left")
-        self.rarity = ctk.CTkLabel(set_row, text="", font=T.F(10, "bold"), corner_radius=6,
-                                   fg_color="transparent", text_color=T.BG, height=18)
+        self.rarity = ctk.CTkLabel(set_row, text="", font=T.F(11 if compact else 12), fg_color="transparent",
+                                   text_color=T.MUTED, height=18)
         self.rarity.pack(side="right")
 
         self.prices = ctk.CTkFrame(self, fg_color="transparent", width=1, height=1)
@@ -95,7 +95,7 @@ class CardView(ctk.CTkFrame):
         self.oracle = None
         if not compact:
             self.oracle = ctk.CTkTextbox(self, height=60, fg_color=T.SURFACE, text_color=T.TEXT, font=T.F(12),
-                                         corner_radius=10, wrap="word", border_width=0)
+                                         corner_radius=T.RADIUS, wrap="word", border_width=0)
             self.oracle.pack(fill="both", expand=True, pady=(10, 0))
             self.oracle.configure(state="disabled")
         self.note = ctk.CTkLabel(self, text="", font=T.F(11), text_color=T.MUTED, anchor="w",
@@ -119,8 +119,7 @@ class CardView(ctk.CTkFrame):
             set_text += f" · {LANGUAGE_NAMES.get(card['lang'], card['lang'])}"
         self.set.configure(text=set_text if card.get("set") else "")
         rarity = card.get("rarity") or ""
-        self.rarity.configure(text=f"  {rarity.upper()}  " if rarity else "",
-                              fg_color=T.RARITY.get(rarity, "transparent") if rarity else "transparent")
+        self.rarity.configure(text=rarity.capitalize(), text_color=T.RARITY.get(rarity, T.MUTED))
 
         self.refresh_prices()
 
@@ -143,15 +142,13 @@ class CardView(ctk.CTkFrame):
         normal, foil = pc.card_prices(self.card)
         chips = [(pc.market.short, normal)]
         if pc.market.foil_key:
-            chips.append(("FOIL", foil))
+            chips.append(("Foil", foil))
         for label, val in chips:
             if self.compact and val is None:
                 continue
-            chip = ctk.CTkFrame(self.prices, fg_color=T.SURFACE, corner_radius=8)
-            chip.pack(side="left", padx=(0, 6))
-            ctk.CTkLabel(chip, text=label, font=T.F(10, "bold"), text_color=T.MUTED).pack(side="left", padx=(10, 4), pady=3)
-            ctk.CTkLabel(chip, text=pc.money(val), font=T.F(12, "bold"),
-                         text_color=T.OK if val is not None else T.MUTED).pack(side="left", padx=(0, 10))
+            ctk.CTkLabel(self.prices, text=label, font=T.F(12), text_color=T.MUTED).pack(side="left", padx=(0, 5))
+            ctk.CTkLabel(self.prices, text=pc.money(val), font=T.F(13, "bold"),
+                         text_color=T.TEXT if val is not None else T.MUTED).pack(side="left", padx=(0, 16))
         others = []
         for m in MARKETS:
             if m is pc.market:
@@ -290,7 +287,7 @@ class CardView(ctk.CTkFrame):
                 row.pack(fill="x", pady=2)
                 used = 0
             ctk.CTkLabel(row, text=f" {text} ", font=T.F(11, "bold"), fg_color=bg, text_color=fg,
-                         corner_radius=7, height=22).pack(side="left", padx=(0, 5))
+                         corner_radius=T.RADIUS - 2, height=22).pack(side="left", padx=(0, 5))
             used += w + 5
 
     def clear(self, text="No card selected") -> None:

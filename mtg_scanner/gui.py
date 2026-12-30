@@ -101,7 +101,7 @@ class App:
         self._tone, self._zoom = None, (1.0, 0.5, 0.5)
         self.stable = 0
         self._picture_changed()           # Settings → Advanced → Picture
-        T.set_accent(self.settings.get("accent", "Purple"))     # before anything is drawn
+        T.set_accent(self.settings.get("accent", T.DEFAULT_ACCENT))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
         self.current_entry: int | None = None     # scan list entry shown in the card view
@@ -190,24 +190,21 @@ class App:
             ctk.CTkLabel(header, text="", image=window_icon.header_logo()).pack(side="left")
         except Exception:   # the logo is decoration: never let it stop the app
             ctk.CTkLabel(header, text="◆", font=T.F(22, "bold"), text_color=T.ACCENT).pack(side="left")
-        ctk.CTkLabel(header, text="  Card Scanner", font=T.F(22, "bold"), text_color=T.TEXT).pack(side="left")
+        ctk.CTkLabel(header, text="  Card Scanner", font=T.F(18, "bold"), text_color=T.TEXT).pack(side="left")
 
         self.tab = tk.StringVar(value="Scan")
-        tabs = T.segmented(header, list(TABS), self.tab, command=self.show_tab, height=38,
-                           width=380, dynamic_resizing=False)
-        tabs.configure(font=T.F(14, "bold"))
-        tabs.pack(side="left", padx=40)
+        T.TabBar(header, list(TABS), self.tab, command=self.show_tab).pack(side="left", padx=(32, 24))
 
-        pill = ctk.CTkFrame(header, fg_color=T.SURFACE, corner_radius=14)
+        pill = ctk.CTkFrame(header, fg_color="transparent")
         pill.pack(side="right")
         self._pill = pill
         self.activity = ctk.CTkLabel(header, text="", font=T.F(12), text_color=T.MUTED)
         self.activity.pack(side="right", padx=14)
         self.reader_dot = ctk.CTkLabel(pill, text="●", font=T.F(12))
-        self.reader_dot.pack(side="left", padx=(12, 4), pady=4)
-        self.reader_label = ctk.CTkLabel(pill, text="", text_color=T.TEXT, font=T.F(12))
-        self.reader_label.pack(side="left", padx=(0, 12))
-        self.ai_button = T.button(header, "⬇  Set up local AI", self.open_ai_setup, primary=True, height=32)
+        self.reader_dot.pack(side="left", padx=(4, 4), pady=4)
+        self.reader_label = ctk.CTkLabel(pill, text="", text_color=T.MUTED, font=T.F(12))
+        self.reader_label.pack(side="left", padx=(0, 4))
+        self.ai_button = T.button(header, "Set up local AI", self.open_ai_setup, height=32)
         self._build_price_picker(header)
         self.updates = Updates(self)
         self.update_button = UpdateButton(header, self.updates, self.open_updates)
@@ -225,7 +222,7 @@ class App:
         """PRICES [market ▾] [currency ▾] in the header; the choice is saved in settings."""
         box = ctk.CTkFrame(header, fg_color="transparent")
         box.pack(side="right", padx=(0, 14))
-        ctk.CTkLabel(box, text="PRICES", font=T.F(10, "bold"), text_color=T.MUTED).pack(side="left", padx=(0, 8))
+        T.section(box, "Prices").pack(side="left", padx=(0, 8))
         self.market_var = tk.StringVar(value=self.prices.market.label)
         self.market_menu = T.option_menu(box, [m.label for m in MARKETS], self.market_var,
                                          command=self._market_picked, width=196)
@@ -313,7 +310,7 @@ class App:
         older = (local and self.reader.is_local and not self.model_arg
                  and not self.reader.model.startswith("qwen3-vl"))
         if self.reader_pref == "local" and (not local or older):
-            self.ai_button.configure(text="⬆  Get the newer AI" if older else "⬇  Set up local AI")
+            self.ai_button.configure(text="Get the newer AI" if older else "Set up local AI")
             self.ai_button.pack(side="right", padx=(0, 10), after=self._pill)
         else:
             self.ai_button.pack_forget()
@@ -446,7 +443,7 @@ class App:
         cam = T.panel(col)
         cam.pack(fill="x")
         self.cam_label = ctk.CTkLabel(cam, text="Starting camera…", text_color=T.MUTED, width=PREVIEW_W,
-                                      height=int(PREVIEW_W * 9 / 16), fg_color="#000", corner_radius=12)
+                                      height=int(PREVIEW_W * 9 / 16), fg_color="#000", corner_radius=T.RADIUS)
         self.cam_label.pack(padx=12, pady=(12, 10))
         # Settings → Advanced: scroll on the picture to zoom, drag to move, double-click for 1x
         for seq, fn in (("<MouseWheel>", self._wheel_zoom), ("<Button-4>", self._wheel_zoom),
@@ -455,17 +452,17 @@ class App:
                         ("<Double-Button-1>", lambda e: self._set_zoom(1.0, 0.5, 0.5))):
             self.cam_label.bind(seq, fn)
         self._drag_from = None
-        status = ctk.CTkFrame(cam, fg_color=T.SURFACE, corner_radius=10)
-        status.pack(fill="x", padx=12, pady=(0, 12))
+        status = ctk.CTkFrame(cam, fg_color="transparent")
+        status.pack(fill="x", padx=12, pady=(0, 8))
         # the last picture that was scanned, small, so you can see what the app saw
         self.crop_label = ctk.CTkLabel(status, text="", width=1, height=1)
         self.crop_label.pack(side="right", padx=(6, 8), pady=4)
         self.status_dot = ctk.CTkLabel(status, text="●", text_color=T.MUTED, font=T.F(13))
-        self.status_dot.pack(side="left", padx=(12, 6), pady=8)
+        self.status_dot.pack(side="left", padx=(2, 6), pady=4)
         self.status_text = ctk.CTkLabel(status, text="Hold a card under the camera on a dark, plain background.",
                                         text_color=T.TEXT, font=T.F(13), anchor="w", justify="left",
                                         wraplength=PREVIEW_W - 100)
-        self.status_text.pack(side="left", fill="x", expand=True, pady=8)
+        self.status_text.pack(side="left", fill="x", expand=True, pady=4)
 
         pick = ctk.CTkFrame(cam, fg_color="transparent")
         pick.pack(fill="x", padx=12, pady=(0, 12))
@@ -488,8 +485,8 @@ class App:
         inner = ctk.CTkFrame(ctrl, fg_color="transparent")
         inner.pack(fill="x", padx=16, pady=14)
         inner.grid_columnconfigure((0, 1), weight=1)
-        T.button(inner, "Scan now   ␣", self.scan_now, primary=True, height=44).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        T.button(inner, "Add by name…", self.manual_lookup, height=44).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        T.button(inner, "Scan now", self.scan_now, primary=True, height=40).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        T.button(inner, "Add by name…", self.manual_lookup, height=40).grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.auto_scan = tk.BooleanVar(value=True)
         self.auto_add = tk.BooleanVar(value=False)
         self.foil = tk.BooleanVar(value=False)
@@ -505,11 +502,9 @@ class App:
         T.section(cond, "Condition").pack(side="left", padx=(0, 12))
         self.condition = tk.StringVar(value="NM")
         T.segmented(cond, CONDITIONS, self.condition).pack(side="left", fill="x", expand=True)
-        self.close_ai = tk.BooleanVar(value=self.settings.get("close_ai_on_exit", True))
-        T.switch(inner, "Shut down the local AI (Ollama) when I close the scanner", self.close_ai,
-                 command=self._close_ai_changed).grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 0))
-        pic = ctk.CTkFrame(inner, fg_color=T.SURFACE, corner_radius=10)
-        pic.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        self.close_ai = tk.BooleanVar(value=self.settings.get("close_ai_on_exit", True))   # (in Settings)
+        pic = ctk.CTkFrame(inner, fg_color=T.SURFACE, corner_radius=T.RADIUS)
+        pic.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(16, 0))
         self.index_btn = T.button(pic, "Download", self.toggle_index_build, primary=True, width=96, height=32)
         self.index_btn.pack(side="right", padx=10, pady=10)
         self.index_label = ctk.CTkLabel(pic, text="", font=T.F(12), text_color=T.TEXT, anchor="w",
@@ -527,7 +522,7 @@ class App:
         self.card_view = CardView(body, self.scryfall, image_size=(250, 348), prices=self.prices,
                                   empty_text="No card yet\n\nScan a card to see it here", tags_for=self.tags_for)
         self.card_view.pack(fill="both", expand=True)
-        self.add_btn = T.button(body, "Add to collection   ↵", self.add_current, primary=True, height=42)
+        self.add_btn = T.button(body, "Add to collection", self.add_current, primary=True, height=40)
         self.add_btn.pack(fill="x", pady=(10, 0))
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(fill="x", pady=(8, 0))
@@ -572,8 +567,8 @@ class App:
         # scan list: cards waiting to be checked and added
         self.list_frame = ctk.CTkFrame(holder, fg_color="transparent")
         self.list_table = T.Table(self.list_frame, [
-            ("flag", "", 26, "center", False), ("qty", "QTY", 40, "center", False),
-            ("name", "NAME", 140, "w", True), ("set", "SET", 46, "center", False),
+            ("flag", "", 26, "center", False), ("qty", "Qty", 40, "center", False),
+            ("name", "Name", 140, "w", True), ("set", "Set", 46, "center", False),
             ("foil", "✦", 26, "center", False), ("price", self.prices.code, 58, "e", False)], multi=True)
         self.list_table.pack(fill="both", expand=True)
         self.list_table.tree.bind("<<TreeviewSelect>>", lambda e: self._list_selected())
@@ -592,8 +587,8 @@ class App:
 
         # recently added to the collection
         self.recent_frame = ctk.CTkFrame(holder, fg_color="transparent")
-        self.recent = T.Table(self.recent_frame, [("qty", "QTY", 40, "center", False), ("name", "NAME", 150, "w", True),
-                                                  ("set", "SET", 48, "center", False),
+        self.recent = T.Table(self.recent_frame, [("qty", "Qty", 40, "center", False), ("name", "Name", 150, "w", True),
+                                                  ("set", "Set", 48, "center", False),
                                                   ("price", self.prices.code, 60, "e", False)])
         self.recent.pack(fill="both", expand=True)
         acts = ctk.CTkFrame(self.recent_frame, fg_color="transparent")
@@ -645,7 +640,7 @@ class App:
             self.auto_scan.set(True)
         self.auto_scan_sw.configure(state="disabled" if keep else "normal")
         self.auto_add_sw.configure(state="disabled" if keep else "normal")
-        self.add_btn.configure(text="Add to scan list   ↵" if keep else "Add to collection   ↵")
+        self.add_btn.configure(text="Add to scan list" if keep else "Add to collection")
         if keep:
             self.view.set(LIST_VIEW)
             self._show_view()
@@ -1187,20 +1182,17 @@ class App:
         elif self.visual_index.meta("complete") and self.visual_index.needs_pictures():
             # built by an older version: fingerprints only
             self.index_label.configure(
-                text=f"Picture matching works ({n:,} cards), and gets faster and surer with each card's picture "
-                     "kept on this PC: then cards are checked right here, without downloads, even offline. "
-                     "Press Update to get them: about 600 MB / 20 minutes, keeps about 360 MB.")
+                text=f"Picture matching: {n:,} cards. Update to keep their pictures on this PC: faster, surer "
+                     "and offline (about 600 MB, 20 minutes).")
             self.index_btn.configure(text="Update", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
         elif self.visual_index.meta("complete"):
-            self.index_label.configure(text=f"Picture matching ready: {n:,} cards, with their pictures on this PC. "
-                                            "Cards are recognised by their picture, even when the text is blurry.")
+            self.index_label.configure(text=f"Picture matching ready: {n:,} cards on this PC.")
             self.index_btn.configure(text="Update", fg_color=T.SURFACE, text_color=T.TEXT)
         else:
             started = f" ({n:,} done so far)" if n > 50 else ""
             self.index_label.configure(
-                text="Picture matching: download a picture index of every card so cards are recognised by their "
-                     "picture, even on a poor webcam. One-time download, about 600 MB / 20 minutes; keeps about "
-                     f"360 MB{started}.")
+                text="Picture matching recognises cards by their picture, even on a poor webcam. "
+                     f"Download once: about 600 MB, 20 minutes{started}.")
             self.index_btn.configure(text="Resume" if n > 50 else "Download", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
 
     def _maybe_update_index(self) -> None:
@@ -1279,14 +1271,14 @@ class App:
                 self.last_corners = None if corners is None else corners / scale
                 view = small.copy()
                 if corners is not None:
-                    color = (36, 165, 245) if self.busy else (255, 92, 124)  # BGR: amber / accent
+                    color = (36, 165, 245) if self.busy else (124, 209, 47)  # BGR: amber / green
                     cv2.polylines(view, [corners.astype(int)], True, color, 3, cv2.LINE_AA)
                 if self._zoom[0] > 1:
                     label = f"{self._zoom[0]:.1f}x"
                     cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
                     cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
                                 cv2.LINE_AA)
-                img = T.rounded(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)), 12)
+                img = T.rounded(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)), T.RADIUS)
                 self._set_image(self.cam_label, "cam", img)
                 if self.tuner is not None:
                     self._tune_step(frame)
@@ -1756,7 +1748,7 @@ class App:
         now = LANGUAGE_NAMES.get(self.current_card.get("lang", "en"), "English")
         lang_var = tk.StringVar(value=now)
         T.option_menu(head, names, lang_var, width=170).pack(side="right")
-        ctk.CTkLabel(head, text="LANGUAGE", font=T.F(11, "bold"), text_color=T.MUTED).pack(side="right", padx=8)
+        T.section(head, "Language").pack(side="right", padx=8)
         lst = ctk.CTkScrollableFrame(win, fg_color=T.PANEL, corner_radius=14)
         lst.pack(fill="both", expand=True, padx=18, pady=(0, 18))
 

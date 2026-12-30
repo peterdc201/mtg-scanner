@@ -10,7 +10,6 @@ import test_app
 from test_app import CARD, Webcam
 
 from mtg_scanner import gui as G
-from mtg_scanner import identify as I
 from mtg_scanner import recognize
 
 app = test_app.app                    # the app fixture, shared with test_app.py
@@ -26,12 +25,12 @@ def counting(app, monkeypatch):
     """The app with a pretend card under the camera, and the reads counted."""
     calls = []
 
-    def identify(img, reader=None):
+    def identify(img):
         calls.append(time.monotonic())
-        return recognize.Result(card=dict(CARD), reading=I.CardReading(name=CARD["name"], confidence="high"),
-                                method="AI", points=0)
+        return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name=CARD["name"], confidence="high"),
+                                points=0)
+    monkeypatch.setattr(app, "_can_recognise", lambda: True)
     monkeypatch.setattr(app.recognizer, "identify", identify)
-    app.reader = object()
     app.calls = calls
     return app
 

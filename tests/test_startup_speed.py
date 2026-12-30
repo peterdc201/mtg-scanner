@@ -25,7 +25,7 @@ def test_a_slow_webcam_doesnt_hold_up_the_window(app, tk_root, tmp_path, monkeyp
     monkeypatch.setattr(C.cv2, "VideoCapture", SlowWebcam)
     SlowWebcam.go.clear()
     t = time.perf_counter()
-    a = G.App(tk_root, tmp_path / "data2", ollama_url="http://127.0.0.1:9")
+    a = G.App(tk_root, tmp_path / "data2")
     pump(tk_root, 0.3)
     assert time.perf_counter() - t < 50 and not a.camera.is_open()   # the window didn't wait for the camera
     SlowWebcam.go.set()

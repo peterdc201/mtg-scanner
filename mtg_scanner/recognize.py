@@ -1,16 +1,11 @@
-"""Putting it together: recognise a card from a photo using its picture and, if needed, the AI.
+"""Recognise a card from a photo by its picture.
 
-1. Picture first: the photo's fingerprint picks likely cards from the picture index (the
-   database of every card downloaded from Scryfall), and point matching checks them against
-   the cards' pictures kept on this PC, closest first, several at once. As soon as one stands
-   out clearly, the rest aren't checked: that takes a fraction of a second, no text needs to be
-   readable, and the card's details are fetched from Scryfall while the pictures are compared.
-   If it's not quite clear, the closest few are checked against Scryfall's bigger pictures.
-2. Otherwise the AI reads the card. Its answer (and every printing of that card) joins
-   the candidates, and point matching decides:
-   - it confirms the AI and picks the right printing (art and frame differ between sets),
-   - or overrules a misread when the picture clearly matches a different card,
-   - or, if the picture can't tell, the AI's answer is used as before.
+The photo's fingerprint picks likely cards from the picture index (the database of every card,
+downloaded from Scryfall once), and point matching checks them against the cards' pictures kept on
+this PC, closest first, several at once. As soon as one stands out clearly, the rest aren't checked:
+that takes a fraction of a second, no text needs to be readable, and the card's details are fetched
+from Scryfall while the pictures are compared. If it's not quite clear, the closest few are checked
+against Scryfall's bigger pictures; if that isn't clear either, the best one is a guess to check.
 """
 from __future__ import annotations
 
@@ -23,15 +18,12 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .identify import CardReading
-from .scryfall import LANGUAGE_NAMES, language_code, with_english_prices
 from .printing import MAX_PRINTINGS, PrintingChooser
-from .visual import Candidate, PointMatcher, VisualIndex, card_pictures, enhance
+from .visual import Candidate, PointMatcher, VisualIndex, enhance
 
 SURE_POINTS = 25         # this many matching points, well clear of the runner-up = sure
 CLEAR_RATIO = 1.8        # ... "well clear" means this many times the runner-up's points
 MIN_POINTS = 12          # fewer than this: the picture says nothing useful
-FOIL_SCORE = 0.04          # sheen score above this: looks like a foil (a hint: the card is checked, not auto-added)
 FOREIGN_TEXT_SHARE = 0.10   # under this share of the matching points in the text box: other language?
 SHORTLIST = 40           # cards the fingerprint picks, checked against their pictures on this PC
 BATCH = 4                # ...this many at a time, closest first
@@ -42,6 +34,15 @@ CONFIRM = 6              # of those, the closest few checked against the big pic
 
 class NotRecognised(Exception):
     pass
+
+
+@dataclass
+class CardReading:
+    """What the scan made of the card: how sure it is, and why."""
+    name: str | None
+    foil: bool = False              # only ever made in foil (otherwise you say so, with the Foil switch)
+    confidence: str = "low"         # high / medium / low
+    notes: str = ""
 
 
 @dataclass
@@ -57,14 +58,7 @@ class Match:
 class Result:
     card: dict
     reading: CardReading
-    method: str          # "picture", "picture + AI", "AI"
     points: int
-
-
-def _face_names(card: dict) -> set[str]:
-    names = {card["name"].lower()}
-    names.update(f["name"].lower() for f in card.get("card_faces") or [])
-    return names
 
 
 class Recognizer:
@@ -72,7 +66,6 @@ class Recognizer:
         self.scryfall = scryfall
         self.index = index
         self.points = PointMatcher()
-        self.detect_foil = True      # off (Settings): Foil is never switched on by the scan itself
         # several pictures are compared at once (one core is left for the window and the camera)
         self._pool = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1)),
                                         thread_name_prefix="match")
@@ -88,8 +81,8 @@ class Recognizer:
 
     # ------------------------------------------------------------ Scryfall
     def _prefetch(self, candidate) -> None:
-        """Start looking up the closest candidate (and its picture, for the foil check) right away:
-        it's nearly always the card, and then nothing is left to wait for when the match is clear."""
+        """Start looking up the closest candidate right away: it's nearly always the card, and then
+        nothing is left to wait for when the match is clear."""
         before, self._ahead = self._ahead, {}
         if candidate is None:
             return
@@ -98,10 +91,6 @@ class Recognizer:
             if candidate.scryfall_id not in self._cards:
                 # (one already on its way is kept: live recognition asks again with every frame)
                 self._ahead[key] = before.get(key) or self._net.submit(self.scryfall.by_id, candidate.scryfall_id)
-            key = "img:" + (candidate.normal_url or "")
-            if self.detect_foil and hasattr(self.scryfall, "image_path_for_url") and candidate.normal_url:
-                self._ahead[key] = before.get(key) or self._net.submit(self.scryfall.image_path_for_url,
-                                                                      candidate.normal_url)
         except RuntimeError:                  # (shutting down)
             pass
 
@@ -124,15 +113,6 @@ class Recognizer:
             while len(self._cards) > 300:
                 self._cards.popitem(last=False)
         return card
-
-    def _picture_ready(self, url: str) -> None:
-        """Wait for a picture whose download was started early (so it isn't downloaded twice)."""
-        early = self._ahead.get("img:" + url)
-        if early is not None:
-            try:
-                early.result(timeout=30)
-            except Exception:  # nosec B110 - it's tried again by whoever needs it
-                pass
 
     # -------------------------------------------------------------- helpers
     def _local(self, candidates) -> dict:
@@ -239,25 +219,6 @@ class Recognizer:
             return False
         return ranked[0].points >= CLEAR_RATIO * max(self._runner_up(ranked, ranked[0]), 1)
 
-    def _remember(self, card: dict, match: Match | None) -> None:
-        """Add a confirmed card's picture to the index so it's recognised instantly next time."""
-        if self.index is None or match is None:
-            return
-        try:
-            if not self.index.has([match.key]):
-                path = self.scryfall.image_path_for_url(match.normal_url)
-                img = cv2.imread(str(path)) if path else None
-                if img is not None:
-                    face = int(match.key.rsplit(":", 1)[1])
-                    self.index.add_picture(card, face, img, match.normal_url.replace("/normal/", "/small/", 1))
-        except Exception:  # nosec B110 - only a speed-up for next time
-            pass
-
-    @staticmethod
-    def _pictures(card: dict) -> dict[str, tuple[str, str, str]]:
-        return {f"{card['id']}:{face}": (card["id"], name, url.replace("/small/", "/normal/", 1))
-                for face, name, url in card_pictures(card)}
-
     def _text_differs(self, photo, best: Match) -> bool:
         """Art matches but the rules text doesn't: probably printed in another language."""
         # (against the picture kept on this PC: nothing to download, and the threshold was set with those)
@@ -267,64 +228,11 @@ class Recognizer:
         n, text = max(self.points.text_match(photo[0], ref), self.points.text_match(photo[1], ref))
         return n >= SURE_POINTS and text < FOREIGN_TEXT_SHARE * n
 
-    def _in_language(self, card: dict, reading: CardReading) -> dict:
-        """The same printing in the language the card is printed in, if Scryfall has it."""
-        lang = language_code(reading.language) if reading else None
-        reading.language = lang or (reading.language if reading else None)
-        if not lang or lang == "en" or card.get("lang", "en") == lang:
-            return card
-        name = LANGUAGE_NAMES.get(lang, lang)
-        try:
-            alt = self.scryfall.by_set_number(card.get("set", ""), card.get("collector_number", ""), lang)
-        except Exception:
-            alt = None
-        if alt and alt.get("lang") == lang:
-            reading.notes = (reading.notes + f" · {name}").strip(" ·")
-            return with_english_prices(alt, card)
-        reading.notes = (reading.notes + f" · looks {name}, but Scryfall doesn't list this printing in "
-                         f"{name}, so the English one is used").strip(" ·")
-        return card
-
-    def _foil(self, img, result: "Result", match: Match | None) -> Result:
-        """Decide foil: Scryfall's list of finishes first, then the sheen in the picture (which also
-        checks the AI's reading: a foil the picture can't see a sheen on is left off, with a note)."""
-        card, reading = result.card, result.reading
+    @staticmethod
+    def _foil(card: dict) -> bool:
+        """Only ever made in foil, says Scryfall. (For any other card, the Foil switch is yours.)"""
         finishes = set(card.get("finishes") or [])
-        if finishes and not finishes & {"foil", "etched"}:
-            reading.foil = False                  # never made in foil
-            return result
-        if finishes and "nonfoil" not in finishes:
-            reading.foil = True                   # only made in foil
-            return result
-        if not self.detect_foil:
-            reading.foil = False                  # foil detection is off: you decide with the Foil switch
-            return result
-        if match is None:
-            return result                         # no picture to check: the AI's word stands
-        try:
-            # compare with the printing's own picture: other languages are scanned with other colours
-            if card.get("lang", "en") != "en":
-                path = self.scryfall.image_path(card)
-            else:
-                self._picture_ready(match.normal_url)
-                path = self.scryfall.image_path_for_url(match.normal_url)
-            ref = cv2.imread(str(path)) if path else None
-            score = self.points.foil_score(img, ref) if ref is not None else None
-        except Exception:
-            score = None
-        if reading.foil:
-            # the AI said foil: coloured or uneven light fools it too, so the picture has the last word
-            if score is not None and score < FOIL_SCORE:
-                reading.foil = False
-                reading.notes = (reading.notes + " · the AI thought it might be a foil, but the picture shows "
-                                 "no foil sheen: switch Foil on if it is one").strip(" ·")
-            return result
-        if score is not None and score >= FOIL_SCORE:
-            reading.foil = True
-            if reading.confidence == "high":
-                reading.confidence = "medium"     # so it's checked rather than added straight away
-            reading.notes = (reading.notes + " · looks shiny, so Foil is on: please check").strip(" ·")
-        return result
+        return bool(finishes & {"foil", "etched"}) and "nonfoil" not in finishes
 
     # ----------------------------------------------------------------- main
     def _photo(self, img):
@@ -430,34 +338,28 @@ class Recognizer:
             self._same_art.popitem(last=False)
         return out
 
-    def _by_picture(self, img, photo, best: Match, reader, raw=None) -> Result | None:
+    def _by_picture(self, img, photo, best: Match, raw=None) -> Result | None:
         """The result for a card the picture is sure of (None if Scryfall doesn't know it)."""
         best, alike = self._printing(img if raw is None else raw, photo, best)
         card = self._card(best.scryfall_id)
         if not card:
             return None
-        reading = CardReading(name=card["name"], set_code=card.get("set"),
-                              collector_number=card.get("collector_number"), confidence="high",
+        reading = CardReading(name=card["name"], foil=self._foil(card), confidence="high",
                               notes=f"Matched by picture ({best.points} matching points)")
         if alike:
             # printings with the same art the photo can't tell apart: check the set
             reading.confidence = "medium"
             others = ", ".join(f"{c.set_code.upper()} #{c.number}" for c in alike[:4]) + \
                 (" …" if len(alike) > 4 else "")
-            reading.notes += f" · the set could also be {others}: check it (Choose printing)"
+            reading.notes += f" · the set could also be {others}: check it (Other printing)"
         if self._text_differs(photo, best):
-            # the art matches but the text doesn't: ask the AI which language it is
-            ai = reader.read(img) if reader is not None else None
-            if ai and ai.language:
-                reading.language, reading.foil = ai.language, ai.foil
-                card = self._in_language(card, reading)
-            elif reader is None:
-                reading.notes += " · the text doesn't match the English card: it may be in another language"
-        return self._foil(img, Result(card, reading, "picture", best.points), best)
+            reading.notes += (" · the text doesn't match the English card: if it's in another language, "
+                              "pick that under Other printing")
+        return Result(card, reading, best.points)
 
     def quick(self, img: np.ndarray) -> tuple[Match, bool] | None:
         """Live recognition, on a frame straight from the camera: by picture only, against the
-        pictures on this PC, so nothing waits for the internet or the AI (about 0.2 s). The card if
+        pictures on this PC, so nothing waits for the internet (about 0.2 s). The card if
         the picture is sure of it, and whether it's so clear that one look is enough; else None."""
         if self.index is None or not self.index.count():
             return None
@@ -468,18 +370,16 @@ class Recognizer:
         self._prefetch(ranked[0])           # its details are fetched while the next frame is checked
         return ranked[0], self._clear(ranked)
 
-    def finish(self, img: np.ndarray, match: Match, reader=None) -> Result:
-        """The full result for a card live recognition found (foil, language, details)."""
+    def finish(self, img: np.ndarray, match: Match) -> Result:
+        """The full result for a card live recognition found (printing, details)."""
         clean = enhance(img)
-        return self._by_picture(clean, self._photo(clean), match, reader, raw=img) or self.identify(img, reader)
+        return self._by_picture(clean, self._photo(clean), match, raw=img) or self.identify(img)
 
-    def identify(self, img: np.ndarray, reader=None) -> Result:
+    def identify(self, img: np.ndarray) -> Result:
+        """The cards the fingerprint points to, checked against their pictures on this PC; if that
+        isn't clear, the closest few against Scryfall's big pictures."""
         raw, img = img, enhance(img)
         photo = self._photo(img)
-
-        # 1. by picture alone: the cards the fingerprint points to, checked against their pictures on
-        #    this PC; if that isn't clear, the closest few against Scryfall's big pictures
-        pool: dict[str, tuple[str, str, str]] = {}
         ranked: list[Match] = []
         if self.index is not None and self.index.count():
             ranked, candidates = self._match_local(img, photo)
@@ -489,67 +389,17 @@ class Recognizer:
                 pool = {k: (by_key[k].scryfall_id, by_key[k].name, by_key[k].normal_url) for k in closest}
                 ranked = self._rank(photo, pool) or ranked
         if self._sure(ranked):
-            result = self._by_picture(img, photo, ranked[0], reader, raw=raw)
+            result = self._by_picture(img, photo, ranked[0], raw=raw)
             if result is not None:
                 return result
-
-        # 2. ask the AI, then let the picture confirm or overrule it
-        reading = reader.read(img) if reader is not None else None
-        ai_card = None
-        if reading and (reading.name or (reading.set_code and reading.collector_number)):
-            ai_card = self.scryfall.identify(reading.name, reading.set_code, reading.collector_number)
-        if ai_card:
-            for printing in self.scryfall.prints_of(ai_card)[:16]:
-                pool.update(self._pictures(printing))
-            pool.update(self._pictures(ai_card))
-            ranked = self._rank(photo, pool)
-
-        best = ranked[0] if ranked and ranked[0].points >= MIN_POINTS else None
-        if ai_card:
-            names = _face_names(ai_card)
-            ai_best = next((m for m in ranked if m.name.lower() in names), None)
-            other = next((m.points for m in ranked if m.name.lower() not in names), 0)
-            if ai_best and ai_best.points >= MIN_POINTS and ai_best.points >= 1.3 * max(other, 1):
-                # the picture agrees with the AI: use the printing that looks most alike
-                card = ai_card if ai_best.scryfall_id == ai_card["id"] else \
-                    (self._card(ai_best.scryfall_id) or ai_card)
-                sure = ai_best.points >= SURE_POINTS and ai_best.points >= CLEAR_RATIO * max(other, 1)
-                reading.confidence = "high" if sure else "medium"
-                reading.notes = f"Read by AI, confirmed by picture ({ai_best.points} matching points)"
-                self._remember(card, ai_best)
-                return self._foil(img, Result(self._in_language(card, reading), reading, "picture + AI",
-                                              ai_best.points), ai_best)
-        if best and self._sure(ranked):
-            # the AI misread (or read nothing), but the picture is clear
+        if ranked and ranked[0].points >= MIN_POINTS:
+            best = ranked[0]
             card = self._card(best.scryfall_id)
             if card:
-                note = f"Matched by picture ({best.points} matching points)"
-                if reading and reading.name:
-                    note += f"; the AI read “{reading.name}”"
-                reading = CardReading(name=card["name"], set_code=card.get("set"),
-                                      collector_number=card.get("collector_number"), confidence="medium",
-                                      language=reading.language if reading else None,
-                                      foil=bool(reading and reading.foil), notes=note)
-                return self._foil(img, Result(self._in_language(card, reading), reading, "picture", best.points),
-                                  best)
-        if ai_card and not ranked:
-            return self._foil(img, Result(self._in_language(ai_card, reading), reading, "AI", 0), None)   # no pictures
-        if ai_card:
-            # the picture couldn't confirm the AI's answer: never "high", and "low" if it looks like another card
-            reading.confidence = "low" if best and best.name.lower() not in _face_names(ai_card) else \
-                ("medium" if reading.confidence == "high" else reading.confidence)
-            reading.notes = "Read by AI; the picture couldn't confirm it, so please check"
-            return self._foil(img, Result(self._in_language(ai_card, reading), reading, "AI",
-                                          best.points if best else 0), None)
-        if best:
-            card = self._card(best.scryfall_id)
-            if card:
-                reading = CardReading(name=card["name"], set_code=card.get("set"),
-                                      collector_number=card.get("collector_number"), confidence="low",
-                                      notes=f"Best guess by picture ({best.points} matching points): please check")
-                return self._foil(img, Result(card, reading, "picture", best.points), best)
-        raise NotRecognised(why_not(img, reader, reading, ai_card,
-                                    searched_pictures=bool(self.index is not None and self.index.count())))
+                return Result(card, CardReading(
+                    name=card["name"], foil=self._foil(card), confidence="low",
+                    notes=f"Best guess by picture ({best.points} matching points): please check"), best.points)
+        raise NotRecognised(why_not(img))
 
 
 # ------------------------------------------------------------ why it failed
@@ -567,32 +417,16 @@ def picture_problems(img: np.ndarray) -> list[str]:
     return ["blurry"] if cv2.Laplacian(gray, cv2.CV_64F).var() < BLURRY else []
 
 
-def why_not(img, reader, reading, ai_card, searched_pictures: bool) -> str:
+def why_not(img) -> str:
     """Explain, in plain words, why a card wasn't recognised and what to try."""
-    reasons, problems = [], picture_problems(img)
+    problems = picture_problems(img)
     if "dark" in problems:
-        reasons.append("the picture is too dark")
+        reason, tip = "the picture is too dark", "Add more light, or turn on a lamp near the webcam."
     elif "blurry" in problems:
-        reasons.append("the picture is blurry")
-    misread = False
-    if reader is not None:
-        if reading is None or not (reading.name or (reading.set_code and reading.collector_number)):
-            reasons.append("the AI couldn't make out the card's name")
-            misread = True
-        elif not ai_card:
-            reasons.append(f"the AI read “{reading.name}”, but Scryfall has no card called that")
-            misread = True
-    if searched_pictures:
-        reasons.append("no picture in the picture index looks like it")
-    if not reasons:
-        reasons.append("nothing matched it")
-    if "dark" in problems:
-        tip = "Add more light, or turn on a lamp near the webcam."
-    elif "blurry" in problems:
-        tip = "Hold the card still and flat, about 20-30 cm from the webcam, or use Tune camera."
-    elif misread:
-        tip = "Make sure the card's name is in view and not hidden by glare: tilt it away from the lamp."
+        reason, tip = "the picture is blurry", ("Hold the card still and flat, about 20-30 cm from the webcam, "
+                                                "or use Tune camera.")
     else:
-        tip = "Try more light, less glare, or hold it closer."
-    return f"Couldn't recognise this card: {', and '.join(reasons)}. {tip}"
-
+        reason, tip = "no card picture on this PC looks like it", (
+            "Try more light, less glare, or hold it closer. If it's from a brand-new set, press Update in the "
+            "Picture matching box.")
+    return f"Couldn't recognise this card: {reason}. {tip}"

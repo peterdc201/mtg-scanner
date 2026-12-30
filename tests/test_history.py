@@ -9,7 +9,6 @@ from test_app import CARD, DATA, Webcam
 
 from mtg_scanner import gui as G
 from mtg_scanner import history as H
-from mtg_scanner import identify as I
 from mtg_scanner import recognize
 
 app = test_app.app
@@ -38,12 +37,12 @@ def test_damaged_lines_are_skipped(tmp_path):
 
 
 def test_a_scan_shows_up_and_can_be_shown_again(app, monkeypatch):
-    monkeypatch.setattr(app.recognizer, "identify", lambda img, reader=None: recognize.Result(
-        card=dict(CARD), reading=I.CardReading(name=CARD["name"], confidence="high"), method="AI", points=0))
+    monkeypatch.setattr(app, "_can_recognise", lambda: True)
+    monkeypatch.setattr(app.recognizer, "identify", lambda img: recognize.Result(
+        card=dict(CARD), reading=recognize.CardReading(name=CARD["name"], confidence="high"), points=0))
     monkeypatch.setattr(app.scryfall, "image_path_for_url", lambda u: DATA / "card.jpg")
     monkeypatch.setattr(app.scryfall, "prints_of", lambda c: [c])
     monkeypatch.setattr(app, "_needs_tuning", lambda: False)
-    app.reader = object()
     app.scan_mode.set(G.ONE_BY_ONE)
     Webcam.mode = "card"
     assert pump(app.root, 10, until=lambda: app.current_card is not None)

@@ -239,15 +239,6 @@ class VisualIndex:
             self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, v))
             self.db.commit()
 
-    def has(self, keys: list[str]) -> set[str]:
-        found = set()
-        with self.lock:
-            for i in range(0, len(keys), 500):
-                chunk = keys[i:i + 500]
-                q = "SELECT key FROM arts WHERE key IN (%s)" % ",".join("?" * len(chunk))  # nosec B608 - placeholders only
-                found.update(r[0] for r in self.db.execute(q, chunk))
-        return found
-
     def add_many(self, rows: list[tuple]) -> None:
         """rows: (key, scryfall_id, name, set, number, image_url, art_hash, card_hash, color[, picture])"""
         with self.lock:
@@ -291,14 +282,6 @@ class VisualIndex:
         """An index built by an older version: fingerprints only, without the cards' pictures."""
         n = self.count()
         return n > 0 and self.picture_count() < 0.98 * n
-
-    def add_picture(self, card: dict, face: int, img: np.ndarray, image_url: str) -> None:
-        """Index one picture we already have (e.g. a card just looked up)."""
-        a, c, col = fingerprint(img)
-        name = card["card_faces"][face]["name"] if card.get("card_faces") and face < len(card["card_faces"]) else card["name"]
-        small = cv2.resize(img, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
-        self.add_many([(f"{card['id']}:{face}", card["id"], name, card.get("set", ""),
-                        card.get("collector_number", ""), image_url, a, c, col, stored_picture(small))])
 
     def _load(self):
         n = self.count()
@@ -433,9 +416,6 @@ class IndexBuilder:
 # ---------------------------------------------------------------------------
 # Point matching
 # ---------------------------------------------------------------------------
-# Foil check: a colour shift bigger than SHEEN (in Lab units) counts; a spot more than SHINY brighter
-# than the card's picture is a reflection of the lamp and is left out.
-SHEEN, SHINY = 11, 25
 # The rules text box of a modern card, as a share of the card's height.
 TEXT_TOP, TEXT_BOTTOM = 0.63, 0.90
 
@@ -533,74 +513,6 @@ class PointMatcher:
             return 0, None
         keep = mask.ravel().astype(bool)
         return int(keep.sum()), dst[keep]
-
-    def foil_score(self, photo: np.ndarray, reference: np.ndarray) -> float | None:
-        """How much rainbow sheen the photo has that the card's picture doesn't (0 = none).
-
-        The photo is lined up with the picture, the lamp's colour and brightness are evened out,
-        and what's left is the colour difference. A lamp tints everything one way; a foil's sheen
-        adds other colours, in many directions, over a large area. What a lamp does doesn't count: its
-        tint is undone first, a shiny spot (much brighter than the picture there) is left out, and
-        colour that is only paler or stronger than the picture's own is not a sheen.
-        None = couldn't line them up.
-        """
-        p = cv2.resize(photo, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
-        r = cv2.resize(reference, (MATCH_W, MATCH_H), interpolation=cv2.INTER_AREA)
-        fr = self.features(r)
-        best = None
-        for cand in (p, cv2.rotate(p, cv2.ROTATE_180)):
-            n, H = self._homography(self.features(cand), fr)
-            if H is not None and (best is None or n > best[0]):
-                best = (n, H, cand)
-        if best is None or best[0] < 20:
-            return None
-        w = cv2.warpPerspective(best[2], best[1], (MATCH_W, MATCH_H))
-        m = int(MATCH_W * 0.06)                       # leave out the border
-        w, r = w[m:-m, m:-m], r[m:-m, m:-m]
-        # the lamp's tint: one gain per colour, in linear light (as a tint works), shiny spots left out
-        lin_w, lin_r = (w.astype(np.float32) / 255) ** 2.2, (r.astype(np.float32) / 255) ** 2.2
-        usable = (lin_w.max(2) < 0.9) & (lin_w.max(2) > 0.02)
-        if usable.sum() > 1000:
-            gains = [float((lin_w[..., c][usable] * lin_r[..., c][usable]).sum()
-                           / ((lin_w[..., c][usable] ** 2).sum() + 1e-6)) for c in range(3)]
-            w = (np.clip(lin_w * np.float32(gains), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
-        lw = cv2.cvtColor(w, cv2.COLOR_BGR2LAB).astype(np.float32)
-        lr = cv2.cvtColor(r, cv2.COLOR_BGR2LAB).astype(np.float32)
-        smooth = (lambda x: cv2.GaussianBlur(x, (0, 0), 5))
-        shiny = smooth(lw[..., 0] - lr[..., 0]) >= SHINY                  # a reflection of the lamp
-        raw = lw.copy()
-        for _ in range(2):        # even out brightness and colour, leaving the reflections out
-            keep = ~shiny if (~shiny).sum() > 1000 else np.ones_like(shiny)
-            for c in range(3):
-                lw[..., c] = (raw[..., c] - raw[..., c][keep].mean()) / (raw[..., c][keep].std() + 1e-3) \
-                    * lr[..., c][keep].std() + lr[..., c][keep].mean()
-            shiny = smooth(lw[..., 0] - lr[..., 0]) >= SHINY
-        pa, pb = smooth(lw[..., 1] - 128), smooth(lw[..., 2] - 128)       # the photo's colour
-        ra, rb = smooth(lr[..., 1] - 128), smooth(lr[..., 2] - 128)       # the picture's colour
-        da, db = pa - ra, pb - rb
-        # paler or stronger in the picture's own colour (washed out, or the webcam's saturation):
-        # not a sheen, which adds other colours. Only the rest of the difference counts.
-        rn = np.hypot(ra, rb)
-        ux, uy = ra / (rn + 1e-3), rb / (rn + 1e-3)
-        along = np.where(rn > 6, da * ux + db * uy, 0)
-        da, db = da - along * ux, db - along * uy
-        strong = (np.hypot(da, db) > SHEEN) & ~shiny
-        if strong.sum() < 50:
-            return 0.0
-        ang = np.arctan2(db[strong], da[strong])
-        one_way = float(np.hypot(np.cos(ang).mean(), np.sin(ang).mean()))   # 1 = all the same hue shift
-        return float(strong.mean()) * (1.0 - one_way)
-
-    def _homography(self, a, b):
-        (pa, da), (pb, db) = a, b
-        if da is None or db is None or len(da) < 8 or len(db) < 8:
-            return 0, None
-        pairs = self.bf.knnMatch(da, db, k=2)
-        good = [m for m, *rest in pairs if rest and m.distance < 0.8 * rest[0].distance]
-        if len(good) < 8:
-            return 0, None
-        H, mask = cv2.findHomography(pa[[m.queryIdx for m in good]], pb[[m.trainIdx for m in good]], cv2.RANSAC, 6.0)
-        return (int(mask.sum()), H) if mask is not None else (0, None)
 
     def score(self, photo: np.ndarray, reference: np.ndarray, ref_key: str | None = None) -> int:
         """Inliers between a photo and a reference picture, trying the photo both ways up."""

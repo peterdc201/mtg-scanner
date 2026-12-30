@@ -11,9 +11,9 @@ from mtg_scanner import gui as G
 
 app = test_app.app
 KEYS = ["accent", "advanced", "camera", "camera_manual", "camera_name", "camera_source", "camera_tuning",
-        "camera_url", "close_ai_on_exit", "daily_prices", "detect_foil", "picture", "price_currency",
+        "camera_url", "daily_prices", "picture", "pictures_offered", "price_currency",
         "price_market", "prices_all_markets", "prices_updated", "printings", "scan_mode", "sounds",
-        "tidied_for", "update_check", "use_ai"]
+        "tidied_for", "update_check"]
 BAD = ["x", [1, 2], {"a": None}, None, 10**12, -5, 3.7, True, {"brightness": "loud", "zoom": math.inf}]
 
 
@@ -24,6 +24,8 @@ def test_good_settings_are_kept():
             "camera_tuning": {"USB webcam": {"focus": 30, "exposure": -5, "manual_mode": 1}},
             "printings": {"lightning bolt": "m10"}, "from_a_newer_version": [1, 2]}
     assert G.clean_settings(good) == good
+    # (what an older version kept for the AI and the foil check is dropped)
+    assert G.clean_settings({"use_ai": True, "detect_foil": False, "close_ai_on_exit": True}) == {}
 
 
 @pytest.mark.parametrize("bad", BAD, ids=repr)

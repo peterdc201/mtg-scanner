@@ -1,5 +1,5 @@
 """The real app window, with a pretend webcam and no internet: scanning, binders, the camera
-watchdog, error recovery and the AI upgrade button."""
+watchdog and error recovery."""
 import time
 
 import cv2
@@ -8,9 +8,8 @@ import pytest
 from conftest import DATA, pump
 
 from mtg_scanner import camera as C
-from mtg_scanner import crashlog, recognize, setup_ai, updater
+from mtg_scanner import crashlog, recognize, updater
 from mtg_scanner import gui as G
-from mtg_scanner import identify as I
 from mtg_scanner import tab_collection as TC
 
 CARD = {"id": "11111111-2222-3333-4444-555555555555", "name": "Lightning Bolt", "set": "m10",
@@ -61,15 +60,13 @@ def app(tk_root, tmp_path, monkeypatch):
     monkeypatch.setattr(G, "camera_names", lambda: {})
     monkeypatch.setattr(G, "list_cameras", lambda in_use=None: [(0, "Pretend webcam")])
     monkeypatch.setattr(G.App, "start_tagging", lambda self: None)
-    monkeypatch.setattr(G.App, "_offer_ai_setup", lambda self, err: None)
-    monkeypatch.setattr(setup_ai, "find_ollama", lambda: None)
-    monkeypatch.setattr(I.OcrReader, "__init__", lambda self: (_ for _ in ()).throw(RuntimeError("no OCR")))
+    monkeypatch.setattr(G.App, "_offer_pictures", lambda self: None)
     for box in (G.messagebox, TC.messagebox):
         monkeypatch.setattr(box, "askyesno", lambda *a, **k: True)
         monkeypatch.setattr(box, "showinfo", lambda *a, **k: None)
         monkeypatch.setattr(box, "showerror", lambda *a, **k: None)
     crashlog.install(tmp_path)
-    a = G.App(tk_root, tmp_path / "data", ollama_url="http://127.0.0.1:9")
+    a = G.App(tk_root, tmp_path / "data")
     pump(tk_root, 0.5)
     yield a
     a.camera.release()
@@ -101,14 +98,14 @@ def test_starts_and_shows_the_camera(app):
 
 
 def test_scanning_a_card(app, monkeypatch):
-    def identify(img, reader=None):
-        return recognize.Result(card=dict(CARD), reading=I.CardReading(name="Lightning Bolt", confidence="high"),
-                                method="AI", points=0)
+    def identify(img):
+        return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name="Lightning Bolt", confidence="high"),
+                                points=0)
+    monkeypatch.setattr(app, "_can_recognise", lambda: True)
     monkeypatch.setattr(app.recognizer, "identify", identify)
     monkeypatch.setattr(app.scryfall, "image_path", lambda c: DATA / "card.jpg")
     monkeypatch.setattr(app.scryfall, "image_path_for_url", lambda u: DATA / "card.jpg")
     monkeypatch.setattr(app, "_needs_tuning", lambda: False)     # (camera tuning has its own test)
-    app.reader = object()
     app.scan_mode.set(G.ONE_BY_ONE)
     Webcam.mode = "card"
     assert pump(app.root, 10, until=lambda: app.current_card is not None), "the card was never scanned"
@@ -160,18 +157,6 @@ def test_restart_button(app):
     opens = Webcam.opens
     app.restart_btn.invoke()
     assert pump(app.root, 5, until=lambda: Webcam.opens > opens and app.camera.is_open())
-
-
-def test_upgrade_offered_to_old_ai_model(app, monkeypatch):
-    class OldModel(I.OllamaReader):
-        def __init__(self):
-            self.model, self.is_local = "qwen2.5vl:7b", True
-    app.reader = OldModel()
-    app._show_reader("Local AI · qwen2.5vl:7b")
-    assert app.ai_button.winfo_manager() and "newer" in app.ai_button.cget("text")
-    app.reader.model = I.DEFAULT_LOCAL_MODEL
-    app._show_reader("Local AI · " + I.DEFAULT_LOCAL_MODEL)
-    assert not app.ai_button.winfo_manager()
 
 
 def test_update_window_needs_no_key(app, server, monkeypatch):

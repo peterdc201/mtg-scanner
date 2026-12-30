@@ -1,1 +1,1 @@
-"""MTG card scanner: webcam + AI vision + Scryfall + local collection."""
+"""MTG card scanner: webcam + picture matching + Scryfall + local collection."""

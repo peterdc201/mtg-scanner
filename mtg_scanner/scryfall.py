@@ -177,8 +177,8 @@ class Scryfall:
     # -- lookups ---------------------------------------------------------
     def by_set_number(self, set_code: str, number: str, lang: str | None = None) -> dict | None:
         set_code, number = set_code.strip(), number.strip()
-        # These values come from the AI's reading of a photo: never put anything
-        # unexpected into the request path.
+        # These values can come from an imported file: never put anything unexpected into the
+        # request path.
         if not SET_CODE_RE.match(set_code) or not NUMBER_RE.match(number):
             return None
         number = number.lstrip("0") or "0"
@@ -265,21 +265,6 @@ class Scryfall:
         data = self._json("/cards/autocomplete", {"q": text})
         return data.get("data", []) if data else []
 
-    def identify(self, name: str | None, set_code: str | None = None,
-                 collector_number: str | None = None) -> dict | None:
-        """Best-effort lookup: exact printing first, then name (+set), then name only."""
-        if set_code and collector_number:
-            try:
-                card = self.by_set_number(set_code, collector_number)
-            except ScryfallError:
-                card = None
-            # Only trust it if the name agrees (guards against misread numbers).
-            if card and (not name or _same_name(name, card)):
-                return card
-        if name:
-            return self.named(name, set_code)
-        return None
-
     # -- images ----------------------------------------------------------
     def image_path(self, card: dict, size: str = "normal") -> Path | None:
         return self.image_path_for_url(image_url(card, size))
@@ -358,14 +343,6 @@ def card_text(card: dict) -> str:
     return "\n//\n".join(f"{f.get('name')}: {f.get('oracle_text', '')}" for f in faces)
 
 
-def _same_name(name: str, card: dict) -> bool:
-    norm = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())
-    target = norm(name)
-    names = [card.get("name", "")] + [f.get("name", "") for f in card.get("card_faces") or []]
-    names += [card.get("printed_name", "")]
-    return any(target and (target in norm(n) or norm(n) in target) for n in names if n)
-
-
 def has_prices(card: dict) -> bool:
     prices = card.get("prices") or {}
     return any(prices.get(k) for k in ("usd", "usd_foil", "usd_etched", "eur", "eur_foil", "tix"))
@@ -391,13 +368,3 @@ LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "it": "Italia
                   "pt": "Portuguese", "ja": "Japanese", "ko": "Korean", "ru": "Russian",
                   "zhs": "Simplified Chinese", "zht": "Traditional Chinese", "ph": "Phyrexian", "he": "Hebrew",
                   "la": "Latin", "grc": "Ancient Greek", "ar": "Arabic", "sa": "Sanskrit"}
-
-
-def language_code(text: str | None) -> str | None:
-    """Scryfall's code for a language however it's written ("Deutsch", "jp", "zh-TW" ...), or None."""
-    key = re.sub(r"[^a-z]", "", (text or "").lower())
-    if key in ("zh", "zhcn", "zhhans"):
-        return "zhs"
-    if key in ("zhhant",):
-        return "zht"
-    return LANGUAGE_CODES.get(key)

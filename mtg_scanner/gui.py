@@ -20,7 +20,7 @@ import cv2
 import requests
 from PIL import Image
 
-from . import backups, copies, crashlog, setup_ai, updater, window_icon
+from . import backups, copies, crashlog, updater, window_icon
 from . import theme as T
 from .camera import (MAX_ZOOM, PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, clamp_centre,
                      find_card, list_cameras, phone_url, sharpness, warp_card, zoom_view)
@@ -28,11 +28,10 @@ from .cardview import CardView
 from .collection import CONDITIONS, MAIN_BINDER, Collection
 from .decks import Decks
 from .prices import CURRENCIES, MARKETS, TIX, Prices
-from .identify import CardReading, OllamaReader, make_reader
 from .scryfall import LANGUAGE_NAMES, WEB_HOSTS, Scryfall, ScryfallError, is_allowed_url, with_english_prices
 from .tab_collection import CollectionTab
 from .tab_decks import DecksTab
-from .recognize import NotRecognised, Recognizer
+from .recognize import CardReading, NotRecognised, Recognizer
 from .history import ScanHistory
 from .scan_list import ScanList
 from .tags import Tagger
@@ -56,14 +55,14 @@ SETTLED_SECONDS = 1.2     # held still this long: scan even if the webcam is jus
 # Live recognition: with the picture index, frames straight from the camera are matched over and
 # over (about 0.2 s each) from the moment a card shows. One very clear match, or two frames in a row
 # that agree, and that's the card: no holding still, no waiting. Only if that hasn't worked after
-# LIVE_SECONDS is the card read the full way (combined frames, Scryfall's big pictures, the AI).
+# LIVE_SECONDS is the card read the full way (combined frames, Scryfall's big pictures).
 LIVE_FRAMES = 2           # the card outline seen this many frames: start matching
 LIVE_SECONDS = 1.0
 SWAP_DISTANCE = 30        # picture fingerprints this far apart: maybe a different card was slid on top...
 SAME_CARD_POINTS = 50     # ...unless this many points still match (the same card's foil sheen moved, say)
 SAME_CARD_LOOKS = 3       # frames looked at for that
 MAX_FAILS_IN_PLACE = 2    # failed reads in a row without the card being lifted: stop reading by itself
-SCAN_TIMEOUT = 360.0      # a read still going after this long has hung: give up on it (the AI allows 300 s)
+SCAN_TIMEOUT = 120.0      # a read still going after this long has hung: give up on it
 RESTART_GRACE = 10.0      # seconds after a camera restart in which the card under it isn't read again
 SWAP_CHECK_FRAMES = 6     # look for a swapped card every this many frames
 SWAP_CHECK_EVERY = 1.5    # ...and compare matching points at least this often (seconds)
@@ -72,8 +71,8 @@ LIST_VIEW, RECENT_VIEW, HISTORY_VIEW = "Scan list", "Recently added", "History"
 TABS = ("Scan", "Collection", "Decks")
 
 
-_BOOL_SETTINGS = ("advanced", "close_ai_on_exit", "daily_prices", "detect_foil", "prices_all_markets",
-                  "sounds", "update_check", "use_ai")
+_BOOL_SETTINGS = ("advanced", "daily_prices", "pictures_offered", "prices_all_markets", "sounds", "update_check")
+_OLD_SETTINGS = ("close_ai_on_exit", "detect_foil", "use_ai")      # (of older versions: not used any more)
 _TEXT_SETTINGS = ("accent", "camera_name", "camera_source", "camera_url", "price_currency", "price_market",
                   "prices_updated", "scan_mode", "tidied_for", "export_format", "backup_folder")
 # Settings → Advanced → Picture: (smallest, largest) of each
@@ -101,6 +100,8 @@ def clean_settings(data) -> dict:
         return {}
     out = {}
     for k, v in data.items():
+        if k in _OLD_SETTINGS:
+            continue
         if k in _BOOL_SETTINGS:
             if isinstance(v, bool):
                 out[k] = v
@@ -133,8 +134,7 @@ def clean_settings(data) -> dict:
 
 
 class App:
-    def __init__(self, root: ctk.CTk, data_dir: Path, camera_index: int | None = None, reader_pref: str = "local",
-                 model: str | None = None, ollama_url: str = "http://localhost:11434"):
+    def __init__(self, root: ctk.CTk, data_dir: Path, camera_index: int | None = None):
         self.root = root
         T.init_fonts()
         self.scryfall = Scryfall(data_dir / "image_cache")
@@ -161,7 +161,6 @@ class App:
         self.data_dir = Path(data_dir)
         self.settings_path = Path(data_dir) / "settings.json"
         self.settings = self._load_settings()
-        self.recognizer.detect_foil = bool(self.settings.get("detect_foil", True))
         prefs = self.settings.get("printings")
         self.recognizer.preferred = dict(prefs) if isinstance(prefs, dict) else {}
         self._tone, self._zoom = None, (1.0, 0.5, 0.5)
@@ -188,21 +187,6 @@ class App:
                              self.settings.get("price_currency"), rates_file=Path(data_dir) / "exchange_rates.json")
         self.collection.prices = self.prices
         self.prices.listeners.append(self._prices_changed)
-        self.reader_pref, self.ollama_url, self.model_arg = reader_pref, ollama_url, model
-        self._ollama_proc = None      # an Ollama this app started
-        try:
-            self.reader, reader_name = make_reader(reader_pref, model, ollama_url)
-            self._warm_up_reader()
-        except RuntimeError as e:
-            self.reader, reader_name = None, "No reader"
-            err = str(e)
-            ollama = setup_ai.find_ollama() if reader_pref == "local" and setup_ai.is_local_url(ollama_url) else None
-            if ollama and setup_ai.installed_models(ollama_url) is None:
-                reader_name = "Starting local AI…"
-                self.root.after(300, lambda: self._autostart_ollama(ollama, err))
-            else:
-                # shown once the main window is on screen, not over an empty one
-                self.root.after(800, lambda: self._offer_ai_setup(err))
         start_cam = self._starting_camera(camera_index)
         saved_phone = phone_url(self.settings.get("camera_url", "")) if camera_index is None and \
             self.settings.get("camera_source") == "phone" else None
@@ -238,7 +222,7 @@ class App:
         root.geometry("1460x900")
         root.minsize(*MIN_WINDOW)
         root.configure(fg_color=BG_COLOR)
-        self._build_header(reader_name)
+        self._build_header()
         self.pages = {}
         self._stale: set[str] = set()         # tabs to refresh when they're next opened
         self.pages["Scan"] = self._build_scan_tab()
@@ -253,6 +237,7 @@ class App:
         root.report_callback_exception = self._callback_failed
         self.data_changed()
         self.root.after(2000, self.start_tagging)
+        self.root.after(800, self._offer_pictures)     # (once the window is on screen, not over an empty one)
         self.root.after(8000, self._maybe_update_index)
         self.root.after(15000, self._daily_backup)
 
@@ -270,7 +255,7 @@ class App:
         self.root.after(30, self.tick)
 
     # ------------------------------------------------------------ shell
-    def _build_header(self, reader_name: str) -> None:
+    def _build_header(self) -> None:
         header = ctk.CTkFrame(self.root, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 12))
         try:
@@ -284,16 +269,8 @@ class App:
         self.tab = tk.StringVar(value="Scan")
         T.TabBar(header, list(TABS), self.tab, command=self.show_tab).pack(side="left", padx=(20, 12))
 
-        pill = ctk.CTkFrame(header, fg_color="transparent")
-        pill.pack(side="right")
-        self._pill = pill
         self.activity = ctk.CTkLabel(header, text="", font=T.F(12), text_color=T.MUTED)
-        self.activity.pack(side="right", padx=14)
-        self.reader_dot = ctk.CTkLabel(pill, text="●", font=T.F(12))
-        self.reader_dot.pack(side="left", padx=(4, 4), pady=4)
-        self.reader_label = ctk.CTkLabel(pill, text="", text_color=T.MUTED, font=T.F(12))
-        self.reader_label.pack(side="left", padx=(0, 4))
-        self.ai_button = T.button(header, "Set up local AI", self.open_ai_setup, height=32)
+        self.activity.pack(side="right", padx=(14, 0))
         self._build_price_picker(header)
         self.updates = Updates(self)
         self.update_button = UpdateButton(header, self.updates, self.open_updates)
@@ -304,7 +281,6 @@ class App:
             self.root.after(4000, lambda: self.updates.check(quiet=True))
         self.root.after(8000, self.daily_prices)
         self.root.after(10000, self._remove_other_copies)
-        self._show_reader(reader_name)    # header order: [activity] [Set up local AI] [reader pill]
 
     # ------------------------------------------------------------- prices
     def _build_price_picker(self, header) -> None:
@@ -388,78 +364,22 @@ class App:
             view.refresh_prices()
         self.data_changed(retag=False)
 
-    def _show_reader(self, reader_name: str) -> None:
-        dot = (T.BUSY if reader_name.startswith("Starting") else T.ERROR) if not self.reader else \
-            (T.BUSY if "cloud" in reader_name else T.OK)
-        self.reader_dot.configure(text_color=dot)
-        self.reader_label.configure(text=reader_name)
-        # offer the one-click setup whenever the local AI isn't what is reading cards,
-        # and the upgrade while an older model (e.g. qwen2.5vl) is doing the reading
-        local = isinstance(self.reader, OllamaReader)
-        older = (local and self.reader.is_local and not self.model_arg
-                 and not self.reader.model.startswith("qwen3-vl"))
-        if self.reader_pref == "local" and (not local or older):
-            self.ai_button.configure(text="Get the newer AI" if older else "Set up local AI")
-            self.ai_button.pack(side="right", padx=(0, 10), after=self._pill)
-        else:
-            self.ai_button.pack_forget()
-
-    def _offer_ai_setup(self, error: str) -> None:
-        if self.reader_pref == "local":
-            if messagebox.askyesno("Set up local AI?",
-                                   "The card-reading AI isn't set up on this computer yet.\n\n"
-                                   "Set it up now? It's free, runs on your own computer, and takes "
-                                   "a few minutes (about 3–6 GB to download).\n\n"
-                                   "You can also do it later with the “Set up local AI” button, "
-                                   "and you can always add cards by name.", parent=self.root):
-                self.open_ai_setup()
-        else:
-            messagebox.showwarning("No card reader", error + "\n\nYou can still add cards by name.",
-                                   parent=self.root)
-
-    def _autostart_ollama(self, path: Path, err: str) -> None:
-        """Ollama is installed but not running: start it now, so you never have to."""
-        def work():
-            ok = False
-            try:
-                self._ollama_proc = setup_ai.start_ollama(path)
-                setup_ai.wait_for_server(self.ollama_url, self._stop, 45, lambda *a: None, "")
-                ok = True
-            except Exception:  # nosec B110 - falls back to offering setup below
-                pass
-            self._post_ui(lambda: self.reload_reader(self.model_arg, offer_setup=True) if ok else
-                            (self._show_reader("No reader"), self._offer_ai_setup(err)))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def open_ai_setup(self) -> None:
-        from .ai_setup_window import AISetupWindow
-        win = getattr(self, "_ai_window", None)
-        if win is not None and win.win.winfo_exists():
-            win.win.lift()
+    def _offer_pictures(self) -> None:
+        """The first time, offer to download the card pictures: without them no card is recognised."""
+        if self.visual_index.count() or self.index_builder.running:
             return
-        self._ai_window = AISetupWindow(self)
-
-    def _warm_up_reader(self) -> None:
-        """Load the local AI into memory in the background, so the first card is read without waiting."""
-        if hasattr(self.reader, "warm_up") and self.settings.get("use_ai", True):
-            threading.Thread(target=self.reader.warm_up, daemon=True).start()
-
-    def reload_reader(self, model: str | None = None, offer_setup: bool = False) -> bool:
-        """Switch to the local AI once it's running (after setup or after starting Ollama)."""
-        try:
-            self.reader, name = make_reader(self.reader_pref, model, self.ollama_url)
-            self._warm_up_reader()
-        except RuntimeError as e:
-            self._show_reader("No reader")
-            if offer_setup:
-                self._offer_ai_setup(str(e))
-            else:
-                self.set_status(f"Local AI still not available: {e}", "error")
-            return False
-        self._show_reader(name)
-        self.set_status("Local AI ready. Put a card under the camera.", "ok")
-        return True
+        if not self.settings.get("pictures_offered"):
+            self.settings["pictures_offered"] = True
+            self._save_settings()
+            if messagebox.askyesno("Download the card pictures?",
+                                   "The scanner recognises cards by their picture, so it needs a small picture of "
+                                   "every Magic card on this PC.\n\nDownload them now? It's free: about 600 MB, "
+                                   "20 minutes, once. You can use the app meanwhile, and the newest sets come "
+                                   "first.\n\nYou can also do it later with the Download button on the Scan tab, "
+                                   "and you can always add cards by name.", parent=self.root):
+                self.toggle_index_build()
+                return
+        self.set_status("To recognise cards, press Download below first (once, about 20 minutes).", "info")
 
     def show_tab(self, name: str) -> None:
         self.tab.set(name)
@@ -597,6 +517,7 @@ class App:
         self.auto_scan = tk.BooleanVar(value=True)
         self.auto_add = tk.BooleanVar(value=False)
         self.foil = tk.BooleanVar(value=False)
+        self._foil_by_scan = False            # switched on by the last scan (a card only made in foil)
         sw = ctk.CTkFrame(inner, fg_color="transparent")
         sw.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         self.auto_scan_sw = T.switch(sw, "Auto-scan", self.auto_scan)
@@ -609,7 +530,6 @@ class App:
         T.section(cond, "Condition").pack(side="left", padx=(0, 12))
         self.condition = tk.StringVar(value="NM")
         T.segmented(cond, CONDITIONS, self.condition).pack(side="left", fill="x", expand=True)
-        self.close_ai = tk.BooleanVar(value=self.settings.get("close_ai_on_exit", True))   # (in Settings)
         pic = ctk.CTkFrame(inner, fg_color=T.SURFACE, corner_radius=T.RADIUS)
         pic.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(16, 0))
         self.index_btn = T.button(pic, "Download", self.toggle_index_build, primary=True, width=96, height=32)
@@ -766,9 +686,7 @@ class App:
 
     # ------------------------------------------------------- scan history
     def _note_scan(self, card: dict, reading: CardReading | None) -> None:
-        how = ""
-        if reading:
-            how = f"{'Picture match' if 'picture' in (reading.notes or '') else 'Read'} · {reading.confidence} confidence"
+        how = f"Picture match · {reading.confidence} confidence" if reading else ""
         self.history.add(self._scan_photo, card, how)
         if self.view.get() == HISTORY_VIEW:
             self._refresh_history()
@@ -1406,18 +1324,18 @@ class App:
         else:
             started = f" ({n:,} done so far)" if n > 50 else ""
             self.index_label.configure(
-                text="Picture matching recognises cards by their picture, even on a poor webcam. "
+                text="Cards are recognised by their picture, so the app needs every card's picture on this PC. "
                      f"Download once: about 600 MB, 20 minutes{started}.")
             self.index_btn.configure(text="Resume" if n > 50 else "Download", fg_color=T.ACCENT, text_color=T.ACCENT_TEXT)
 
     def _maybe_update_index(self) -> None:
-        """Once a month, quietly add pictures of newly released cards."""
+        """Once a week, quietly add pictures of newly released cards."""
         done = self.visual_index.meta("complete")
         try:
             age_days = (time.time() - time.mktime(time.strptime(done, "%Y-%m-%d"))) / 86400 if done else 0
         except ValueError:
             age_days = 0
-        if done and age_days > 30 and not self.index_builder.running and not self.visual_index.needs_pictures():
+        if done and age_days > 7 and not self.index_builder.running and not self.visual_index.needs_pictures():
             # (an older index without the pictures is only brought up to date when you press Update)
             self.toggle_index_build()
 
@@ -1472,7 +1390,7 @@ class App:
         if self.busy and time.monotonic() - self._scan_started > SCAN_TIMEOUT:
             self._scan_id += 1                 # its answer, if it ever comes, is ignored
             self.busy = False
-            self.set_status("Reading the card took far too long, so it was stopped. Is the AI still running? "
+            self.set_status("Reading the card took far too long, so it was stopped. "
                             "Press Scan now to try again.", "error")
         if self._window_hidden():      # minimized: nothing is scanned (and it starts afresh after)
             return
@@ -1858,40 +1776,22 @@ class App:
         else:
             self._scan_fp = fp[:2]                  # the same card: compare with how it looks now
 
-    def ai_for_scanning(self):
-        """The AI reader, unless AI scanning is switched off in Settings (picture matching only)."""
-        return self.reader if self.settings.get("use_ai", True) else None
-
-    def set_use_ai(self, on: bool) -> None:
-        self.settings["use_ai"] = bool(on)
-        self._save_settings()
-        if on and hasattr(self.reader, "warm_up"):
-            threading.Thread(target=self.reader.warm_up, daemon=True).start()
-        self.set_status("AI scanning is on: when the picture can't tell, the AI reads the card." if on else
-                        "AI scanning is off: cards are recognised by picture matching only.", "ok")
-
-    def set_detect_foil(self, on: bool) -> None:
-        self.settings["detect_foil"] = bool(on)
-        self._save_settings()
-        self.recognizer.detect_foil = bool(on)
-
     def _can_recognise(self) -> bool:
-        return self.ai_for_scanning() is not None or self._index_size() > 0
+        return self._index_size() > 0
 
     def scan_now(self) -> None:
         if self.busy or self.last_frame is None:
             return
         if not self._can_recognise():
             messagebox.showinfo("Can't recognise cards yet",
-                                "Download the picture index first (the Picture matching box on the Scan tab)"
-                                + (", or turn AI scanning back on in Settings" if self.reader is not None
-                                   and not self.settings.get("use_ai", True) else ", or set up the local AI")
-                                + ", or use 'Add by name…'.")
+                                "Download the card pictures first (the Picture matching box on the Scan tab), "
+                                "or use 'Add by name…'.")
             return
-        if self.last_corners is not None:
-            img = list(self.recent_crops) or self._warp(self.last_frame)   # (combined in the background)
-        else:
-            img = self.last_frame  # no outline found: let the model look at the whole frame
+        if self.last_corners is None:
+            self.set_status("Can't see a whole card. Lay it on a plain, darker background with all four edges in "
+                            "the picture.", "error")
+            return
+        img = list(self.recent_crops) or self._warp(self.last_frame)   # (combined in the background)
         self.waiting_for_removal = True
         self._fails_in_place = 0
         self._scan_sharpness = None
@@ -1908,7 +1808,7 @@ class App:
         # The card that was just read (or couldn't be) is seen again: the camera restarted, the
         # outline flickered, or glare moved. Don't read it again by itself: only Scan now does.
         just_restarted = time.monotonic() - self._restarted < RESTART_GRACE
-        # (a suspected swap gets a second opinion too, on a fresh picture, before the AI is asked)
+        # (a suspected swap gets a second opinion too, on a fresh picture)
         skip_same = last if auto and last and (not last["ok"] or just_restarted or self._swap_scan) else None
         try:
             fp = fingerprint(img)
@@ -1938,7 +1838,7 @@ class App:
             self.results.put((kind, payload, scan_id))
         try:
             self._read_card(img, skip_same, post, match)
-        except BaseException as e:                       # (anything the reader didn't expect)
+        except BaseException as e:                       # (anything unexpected)
             crashlog.write("scan", *sys.exc_info())
             post("error", (f"Reading the card failed ({type(e).__name__}). Press Scan now to try again.", None))
 
@@ -1964,24 +1864,18 @@ class App:
         if skip_same is not None:
             post("reading", None)
         try:
-            result = self.recognizer.finish(img, match, self.ai_for_scanning()) if match is not None \
-                else self.recognizer.identify(img, self.ai_for_scanning())
+            result = self.recognizer.finish(img, match) if match is not None else self.recognizer.identify(img)
             post("card", (result.card, result.reading, points))   # (its picture loads in the background)
         except NotRecognised as e:
-            post("error", (str(e) + ("" if self.visual_index.count() else
-                                    " Downloading the picture index helps with poor webcams."), points))
+            post("error", (str(e), points))
         except ScryfallError as e:
             post("error", (str(e), points))
-        except Exception as e:  # network, model, parsing
-            msg = f"{type(e).__name__}: {e}"
-            if "authentication" in msg.lower() or "api_key" in msg.lower():
-                msg = ("No Anthropic credentials. Run `ant auth login` or set ANTHROPIC_API_KEY, "
-                       "or use the default local reader.")
-            elif "ConnectionError" in msg or "Connection refused" in msg:
-                msg = "Can't reach the AI model. Is Ollama still running?"
-            elif "Timeout" in msg:
-                msg = "The AI model took too long. The Faster model in Set up local AI (qwen3-vl:4b) is quicker."
-            post("error", (msg, points))
+        except requests.RequestException:
+            post("error", ("Couldn't reach Scryfall for the card's details. Check your internet connection, "
+                           "then press Scan now.", points))
+        except Exception as e:
+            crashlog.write("scan", *sys.exc_info())
+            post("error", (f"Reading the card failed ({type(e).__name__}). Press Scan now to try again.", points))
 
     def _drain_results(self) -> None:
         try:
@@ -2029,8 +1923,12 @@ class App:
                         self._to_list(card, reading, swap)
                         continue
                     self.show_card(card, reading)
-                    if reading.foil:
+                    if reading.foil and not self.foil.get():
                         self.foil.set(True)
+                        self._foil_by_scan = True
+                    elif not reading.foil and self._foil_by_scan:     # (the last card's, not this one's)
+                        self.foil.set(False)
+                        self._foil_by_scan = False
                     if self.auto_add.get() and reading.confidence == "high":
                         self.add_current()
                     else:
@@ -2044,13 +1942,8 @@ class App:
         self.current_card = card
         self.current_reading = reading
         note = ""
-        if reading and reading.notes and ("picture" in reading.notes):
-            note = f"{reading.notes} · {reading.confidence} confidence"
-        elif reading:
-            note = (f"Read as {reading.name} · {reading.set_code or '?'} {reading.collector_number or ''}"
-                    f" · {reading.confidence} confidence")
-            if reading.set_code and reading.set_code.lower() != card.get("set"):
-                note += "\n⚠ Set differs from what was read: check the printing."
+        if reading:
+            note = " · ".join(t for t in (reading.notes, f"{reading.confidence} confidence") if t)
         self.card_view.show(card, note)
         self._show_owned(card)
         self._show_sets(card)
@@ -2072,6 +1965,7 @@ class App:
                         f"to {self.target_binder.get()}. Next card!", "ok")
         self.sounds.play("added")
         self.foil.set(False)
+        self._foil_by_scan = False
         self.current_card = None
         self.data_changed()
 
@@ -2361,20 +2255,11 @@ class App:
             pass  # nosec B110 - it was closed; open a new one
         self._update_window = UpdateWindow(self, self.updates)
 
-    def _close_ai_changed(self) -> None:
-        self.settings["close_ai_on_exit"] = bool(self.close_ai.get())
-        self._save_settings()
-
     def close(self) -> None:
         self._stop.set()
         self._index_stop.set()
         self.root.withdraw()          # disappear at once; the rest takes a moment
         self.camera.release()
-        if self.reader_pref == "local":
-            if self.close_ai.get():
-                setup_ai.stop_ollama(self.ollama_url, self._ollama_proc)   # Ollama closes completely
-            elif setup_ai.is_local_url(self.ollama_url):
-                setup_ai.unload_models(self.ollama_url)   # Ollama keeps running but frees its memory
         self.root.destroy()
 
 

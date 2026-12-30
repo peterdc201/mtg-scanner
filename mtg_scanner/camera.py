@@ -1,7 +1,7 @@
 """Webcam capture and card detection.
 
 Finds the largest card-shaped quadrilateral in a frame and warps it to a flat,
-upright image, which is much easier for the vision model or OCR to read.
+upright image, which is much easier to match.
 """
 from __future__ import annotations
 

@@ -67,7 +67,7 @@ def test_stale_or_unwanted_matches_are_ignored(live):
 
 def test_live_recognition_through_a_webcam(scanner, monkeypatch, tmp_path):
     """The whole way: a card laid under the (simulated) webcam is matched live against the picture
-    index and listed once, without the full read (combined frames, big pictures, the AI)."""
+    index and listed once, without the full read (combined frames, big pictures)."""
     index = VisualIndex(tmp_path / "visual_index.db")
     index.add_many([P.row(s) for s in P.CARDS])
     scanner.visual_index = scanner.recognizer.index = index

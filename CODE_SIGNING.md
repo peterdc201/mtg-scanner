@@ -35,11 +35,7 @@ or as described here:
 - **Scryfall** (api.scryfall.com, cards.scryfall.io): a card's name, set and number, to look up its
   picture, text and prices, and card pictures for the picture index if you download it. Your card
   photos are not sent.
-- **Ollama** (on your own PC by default): the card photo, read by the local AI. If you point the
-  app at an Ollama server on another computer, photos go there instead.
 - **GitHub** (api.github.com): checking for and downloading updates.
-- **Setting up the local AI**, when you ask for it: downloads Ollama and the AI model from their
-  makers.
 - **Currency rates** (ecb.europa.eu), only when you choose prices in a currency other than USD/EUR.
 - **Your phone** on your own Wi-Fi, only when you use it as the camera.
 

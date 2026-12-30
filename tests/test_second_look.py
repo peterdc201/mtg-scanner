@@ -13,7 +13,7 @@ from test_app import CARD
 from mtg_scanner import backups, csv_export, csv_import, history, scryfall, tab_collection
 from mtg_scanner import gui as G
 from mtg_scanner.collection import Collection
-from mtg_scanner.identify import CardReading
+from mtg_scanner.recognize import CardReading
 from mtg_scanner.tab_decks import _file_name
 
 app = test_app.app

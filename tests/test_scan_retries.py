@@ -14,7 +14,6 @@ from test_app import CARD, Webcam
 
 from mtg_scanner import camera as C
 from mtg_scanner import gui as G
-from mtg_scanner import identify as I
 from mtg_scanner import recognize
 from mtg_scanner.visual import PointMatcher, fingerprint
 
@@ -124,12 +123,9 @@ def test_what_tells_cards_apart():
 
 def test_failure_says_why():
     card = fake_card(1)
-    reader = object()
-    assert "too dark" in recognize.why_not((card * 0.2).astype(np.uint8), reader, None, None, False)
-    assert "blurry" in recognize.why_not(cv2.GaussianBlur(card, (0, 0), 9), reader, None, None, False)
-    msg = recognize.why_not(card, reader, I.CardReading(name="Lightnig Bolt"), None, True)
-    assert "“Lightnig Bolt”" in msg and "Scryfall has no card" in msg and "picture index" in msg
-    assert "couldn't make out the card's name" in recognize.why_not(card, reader, I.CardReading(name=None), None, False)
+    assert "too dark" in recognize.why_not((card * 0.2).astype(np.uint8))
+    assert "blurry" in recognize.why_not(cv2.GaussianBlur(card, (0, 0), 9))
+    assert "no card picture on this PC" in recognize.why_not(card) and "new set" in recognize.why_not(card)
     assert recognize.picture_problems(card) == []
 
 
@@ -139,24 +135,24 @@ def scanner(request, monkeypatch):
     app = request.getfixturevalue("app")
     monkeypatch.setattr(C.cv2, "VideoCapture", RealisticWebcam)
     monkeypatch.setattr(app, "_needs_tuning", lambda: False)
+    monkeypatch.setattr(app, "_can_recognise", lambda: True)
     monkeypatch.setattr(app.scryfall, "image_path", lambda c: DATA / "card.jpg")
     monkeypatch.setattr(app.scryfall, "image_path_for_url", lambda u: DATA / "card.jpg")
-    app.reader = object()
     RealisticWebcam.foil, RealisticWebcam.card, RealisticWebcam.glare = False, 1, 1.0
     app.restart_camera()                       # use the realistic webcam from now on
     pump(app.root, 3, until=lambda: app.camera.is_open() and app.last_frame is not None)
     app._restarted = 0.0
     calls = []
 
-    def fails(img, reader=None):
+    def fails(img):
         calls.append(time.monotonic())
         raise recognize.NotRecognised("Couldn't recognise this card: the picture is blurry. Hold it still.")
 
-    def works(img, reader=None):
+    def works(img):
         calls.append(time.monotonic())
         n = RealisticWebcam.card
         return recognize.Result(card={**CARD, "id": f"card-{n}", "name": f"Card {n}"},
-                                reading=I.CardReading(name=f"Card {n}", confidence="high"), method="AI", points=0)
+                                reading=recognize.CardReading(name=f"Card {n}", confidence="high"), points=0)
     app.calls, app.fails, app.works = calls, fails, works
     return app
 
@@ -263,7 +259,7 @@ class Unexpected(BaseException):
 
 
 def test_reader_that_dies_is_reported(scanner, monkeypatch):
-    def dies(img, reader=None):
+    def dies(img):
         scanner.calls.append(time.monotonic())
         raise Unexpected()
     monkeypatch.setattr(scanner.recognizer, "identify", dies)
@@ -278,11 +274,11 @@ def test_read_that_hangs_is_given_up(scanner, monkeypatch):
     import threading
     release = threading.Event()
 
-    def hangs(img, reader=None):
+    def hangs(img):
         scanner.calls.append(time.monotonic())
         release.wait(30)
-        return recognize.Result(card=dict(CARD), reading=I.CardReading(name="Late card", confidence="high"),
-                                method="AI", points=0)
+        return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name="Late card", confidence="high"),
+                                points=0)
     monkeypatch.setattr(G, "SCAN_TIMEOUT", 2.0)
     monkeypatch.setattr(scanner.recognizer, "identify", hangs)
     scanner.scan_mode.set(G.ONE_BY_ONE)

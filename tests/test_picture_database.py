@@ -1,6 +1,6 @@
 """The picture database (downloaded from Scryfall) is the main way cards are recognised: the photo's
 fingerprint picks likely cards, and they're checked against their pictures kept on this PC, so a
-clear card is recognised without the AI, without downloads, even offline. Made-up cards only."""
+clear card is recognised without downloads, even offline. Made-up cards only."""
 import threading
 
 import cv2
@@ -97,7 +97,7 @@ def test_recognised_from_the_pictures_on_this_pc_offline(index, s):
     scry = Offline()
     result = R.Recognizer(scry, index).identify(photo(s))
     assert result.card["name"] == f"Card {s}" and result.reading.confidence == "high"
-    assert result.method == "picture" and "Matched by picture" in result.reading.notes
+    assert "Matched by picture" in result.reading.notes
 
 
 def test_upside_down_and_small_still_recognised(index):
@@ -152,23 +152,25 @@ def test_building_the_index_keeps_the_pictures(tmp_path):
     assert idx.meta("complete")
 
 
-def test_foil_detection_can_be_switched_off(tmp_path):
-    """Off: the scan never turns Foil on by itself (not the sheen check, not the AI); a printing
-    only ever made in foil is still a foil."""
-    from mtg_scanner.identify import CardReading
-    from test_matching import PictureOnly
-    path = tmp_path / "card.png"
-    cv2.imwrite(str(path), CARDS[4])
-    rec = R.Recognizer(PictureOnly(path), None)
-    rec.detect_foil = False
-    shiny = webcam(CARDS[4], np.random.default_rng(4), glare=1, foil=0.4)
-    match = R.Match(80, "id4:0", "id4", "Card 4", "u")
-    card = {"id": "id4", "name": "Card 4", "finishes": ["nonfoil", "foil"]}
-    reading = CardReading(name="Card 4", foil=True, confidence="high")
-    out = rec._foil(shiny, R.Result(card, reading, "picture", 80), match).reading
-    assert out.foil is False and out.confidence == "high"          # (not marked "please check" either)
-    only_foil = {"id": "id4", "name": "Card 4", "finishes": ["foil"]}
-    assert rec._foil(shiny, R.Result(only_foil, CardReading(name="Card 4"), "picture", 80), match).reading.foil
+@pytest.mark.parametrize("finishes, foil", [(["nonfoil", "foil"], False), (["foil"], True), (["etched"], True),
+                                            (["nonfoil"], False), ([], False)])
+def test_foil_is_yours_to_say_except_for_foil_only_cards(index, monkeypatch, finishes, foil):
+    real = Offline.by_id
+    monkeypatch.setattr(Offline, "by_id", lambda self, sid: dict(real(self, sid), finishes=finishes))
+    reading = R.Recognizer(Offline(), index).identify(photo(3)).reading
+    assert reading.foil is foil and reading.confidence == "high"
+
+
+def test_a_photo_that_isnt_clear_is_a_guess_or_nothing(index, monkeypatch):
+    """Without a sure match there's nobody else to ask: the best card is a guess to check, and a
+    picture that looks like no card says so."""
+    monkeypatch.setattr(R.Recognizer, "_sure", lambda self, ranked: False)
+    monkeypatch.setattr(R.Recognizer, "_rank", lambda self, photo, pool: [])
+    result = R.Recognizer(Offline(), index).identify(photo(3))
+    assert result.card["name"] == "Card 3" and result.reading.confidence == "low"
+    assert "Best guess" in result.reading.notes
+    with pytest.raises(R.NotRecognised, match="no card picture|blurry"):
+        R.Recognizer(Offline(), index).identify(np.random.default_rng(1).integers(0, 255, (880, 630, 3), np.uint8))
 
 
 def test_a_clear_card_is_found_without_checking_every_candidate(index):

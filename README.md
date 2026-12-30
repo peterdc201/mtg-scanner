@@ -2,16 +2,16 @@
 
 # MTG Card Scanner
 
-Scan Magic: The Gathering cards with a webcam. An AI vision model **running on your own PC** reads each card, Scryfall supplies the image, rules text and prices, and the cards go into a local collection you can search, sort and export.
+Scan Magic: The Gathering cards with a webcam. Each card is recognised by its picture, **on your own PC**, Scryfall supplies the image, rules text and prices, and the cards go into a local collection you can search, sort and export.
 
-**Privacy:** by default, card photos never leave your computer. The only thing sent over the internet is the card's name, set and number when the app looks it up on Scryfall.
+**Privacy:** card photos never leave your computer. The only thing sent over the internet is which card it is, when the app looks it up on Scryfall.
 
 ## How it works
 
 1. **Find the card.** OpenCV looks in each webcam frame for a card-shaped rectangle (63×88 mm), draws a green outline round it, and straightens it.
 2. **Clean up the picture.** The last few frames are lined up and averaged (this removes webcam noise), then colour cast, contrast and sharpness are corrected.
 3. **Recognise it by its picture.** The camera's picture is compared with a picture index of every Magic card (see *Picture matching* below), live, several times a second. If one card clearly matches, that's the answer: no text needs to be readable.
-4. **Otherwise, read it.** The vision model running locally in Ollama reads the name, set and number. The picture then confirms the answer and picks the right printing, or overrules a misread when it clearly shows a different card. Tesseract OCR (title only) and Claude's cloud API are optional alternatives.
+4. **If it isn't clear, look closer.** The last few frames are combined and the closest cards are checked against Scryfall's bigger pictures. If it still isn't sure, it says so: a best guess to check, or what to change (light, distance, glare).
 5. **Add it.** Press Enter, or turn on *Auto-add confident matches* to scan a stack without touching the keyboard.
 
 ## Install on Windows (easiest)
@@ -63,42 +63,9 @@ source .venv/bin/activate
 pip install -r requirements.txt -c constraints.txt
 ```
 
-### Local AI (Ollama)
+### Used the scanner with the local AI before?
 
-**Easiest:** start the app and press **⬇ Set up local AI** (top right). The app also offers this the first time it starts without the AI. Pick a model and press **Start setup**:
-- **Windows:** it downloads Ollama's official installer from ollama.com and checks it carries a valid Ollama digital signature. It won't run it otherwise. Then it opens the installer for you to click through. After that it starts Ollama and downloads the model, with a progress bar.
-- **Mac / Linux:** it opens the Ollama download page. Once you have installed Ollama, the app notices and downloads the model by itself.
-- If Ollama is already installed, it starts it and only downloads the model.
-- Closing the window stops the download. Next time it continues where it stopped.
-
-**Starting and stopping:** you don't need to start Ollama yourself. If it's installed but not running, the scanner starts it when it opens (the header shows "Starting local AI…" for a few seconds). When you close the scanner it shuts Ollama down completely, so nothing AI-related keeps running or using memory. If you also use Ollama for other things, turn off **"Shut down the local AI (Ollama) when I close the scanner"** in Settings (⚙). Ollama then keeps running, but the scanner still unloads its model so the memory is freed.
-
-On Windows, Ollama normally also starts by itself when you log in. If you only want it running while the scanner is open, turn that off in **Task Manager → Startup apps → Ollama → Disable**.
-
-**By hand**, if you prefer:
-
-1. Install Ollama from https://ollama.com (Windows, Mac and Linux). It runs in the background.
-2. Download the vision model (about 6 GB, one time only). It needs Ollama 0.12.7 or newer:
-   ```bash
-   ollama pull qwen3-vl:8b-instruct
-   ```
-
-How fast it is depends on your PC:
-- **With a graphics card** (NVIDIA with 8 GB+ memory, or an Apple Silicon Mac): about 1–3 seconds per card.
-- **CPU only:** about 10–40 seconds per card. Use the smaller model: pick **Faster · lighter PCs** in the setup window, or run `ollama pull qwen3-vl:4b-instruct`.
-
-**The AI model:** the scanner uses **Qwen3-VL**, a free, open model (Apache 2.0 licence) from Alibaba's Qwen team that is especially good at reading text in pictures: card names, set codes, collector numbers and foreign-language cards. It runs entirely on your PC through Ollama.
-
-**Upgrading from the older model:** if you set up the local AI before, the header shows **Get the newer AI**. Press it to download Qwen3-VL. If your Ollama is too old for it, the setup updates Ollama first (Windows) or opens the download page (Mac/Linux). Afterwards it offers to delete the old model (qwen2.5vl) to free its disk space.
-
-Other vision models also work, for example `qwen2.5vl`, `gemma3`, `llama3.2-vision` or `minicpm-v`. The app uses the first one it finds installed, or the one you name with `--model`.
-
-### Optional: offline OCR
-
-Install Tesseract (Windows build: https://github.com/UB-Mannheim/tesseract/wiki), then run:
-```bash
-pip install pytesseract
-```
+Older versions could also ask an AI (Ollama) to read cards. That's gone: the app doesn't start, stop or use Ollama any more, and leaves it alone on your PC. If you don't use Ollama for anything else, uninstall it to get its disk space back (its models are several GB): first delete the model with `ollama rm qwen3-vl:8b-instruct` in a terminal (`ollama list` shows which ones you have), then remove **Ollama** in Windows' *Installed apps*.
 
 ## Run
 
@@ -108,14 +75,7 @@ python -m mtg_scanner
 
 Options:
 - `--camera 1`: start with a particular webcam (you can normally just pick it in the app).
-- `--reader local`: the default. Uses the vision model on this PC through Ollama. If Ollama isn't available, the app falls back to OCR. It never falls back to the cloud.
-- `--reader ocr`: Tesseract OCR only. Lightest option, but it reads only the card name.
-- `--reader claude`: sends photos to Anthropic's API. Often more accurate on hard-to-read cards, but needs `pip install anthropic` and an account (`ant auth login` or `ANTHROPIC_API_KEY`). If you also use Claude Code and it warns that its `/login` is expiring, run `/login` first, or Claude Code may switch to this Console sign-in without asking and bill your conversations to it.
-- `--model NAME`: which model to use, e.g. `qwen3-vl:4b-instruct`.
-- `--ollama-url URL`: Ollama on another computer on your network, e.g. `http://192.168.1.20:11434`.
 - `--data PATH`: where the database and image cache are stored. The default is `~/.mtg_scanner`.
-
-The badge in the top right shows which reader is active. A green dot means photos stay on your PC; amber means they go to the cloud.
 
 ## Make a standalone program (.exe)
 
@@ -127,8 +87,7 @@ You can turn the scanner into a single program file that starts with a double-cl
 
 Notes:
 - Windows may show "Windows protected your PC" the first time, because the program isn't code-signed. Click **More info → Run anyway**.
-- Ollama is a separate program. Press **Set up local AI** in the app to install it.
-- Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --model qwen3-vl:4b-instruct`.
+- Options still work from a shortcut or a terminal, e.g. `"MTG Card Scanner.exe" --camera 1`.
 - Your collection is kept in your user folder (`.mtg_scanner`), not next to the .exe, so rebuilding or moving the program never touches your cards.
 
 ### Settings
@@ -137,8 +96,6 @@ Click **⚙** at the top (next to the tabs):
 
 - **Button colour:** **White** (the default), **Purple**, **Blue**, **Green** or **Red**. It changes straight away and is remembered. Only the coloured parts change: the main buttons, switches and progress bars. Text, prices, and the green/red status colours stay as they are.
 - **Scan sounds:** a short sound for each scan. Rising notes: added. One note: found. Falling notes: please check it. Low buzz: not recognised. On by default.
-- **Use the AI when the picture can't tell:** on by default. Switch it off to recognise cards by picture matching only (it needs the picture index; see *Picture matching*). Cards the picture can't match are then reported as not recognised, so you can add them with *Add by name…*. The AI isn't loaded in the background while it's off.
-- **Detect foils automatically:** on by default. Switch it off and the scan never turns *Foil* on by itself (neither the picture's sheen check nor the AI): you decide with the *Foil* switch. Printings that were only ever made in foil are still marked foil, from Scryfall's card data.
 - **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
 - **Backups:** see *Your data is safe* below.
 - **Colour cards whose price moved more than …:** *Off*, 10 %, 20 %, 30 %, 50 % or 100 % in a week (see *Collection*).
@@ -175,7 +132,7 @@ Your collection and settings aren't touched by updates. If an update fails, your
 
 ## Tests
 
-The `tests` folder checks the app automatically: the collection and binders, CSV import, prices, the updater (against a fake GitHub, including bad downloads), the AI setup, the camera watchdog, starting up with a damaged collection, Setup's install script, and the app's window itself (starting, scanning a card, binders, recovering from errors and a black camera). They never use the internet, a real webcam or your collection.
+The `tests` folder checks the app automatically: the collection and binders, CSV import, prices, the updater (against a fake GitHub, including bad downloads), recognising cards, the camera watchdog, starting up with a damaged collection, Setup's install script, and the app's window itself (starting, scanning a card, binders, recovering from errors and a black camera). They never use the internet, a real webcam or your collection.
 
 GitHub runs them on every change (the *Actions* tab shows the results). To run them yourself:
 
@@ -206,7 +163,7 @@ The app has three tabs: **Scan**, **Collection** and **Decks**.
 
 The camera only scans while the Scan tab is open, so cards on the table won't get scanned while you're building decks.
 
-**When a card can't be recognised**, the app says why, for example that the picture is too dark or blurry, or that the AI read "Lightnig Bolt" and Scryfall has no card called that, and what to try. It reads that card once and doesn't keep trying by itself, not even after the camera restarts or a foil's shine moves. Fix the light or the card's position and press **Space** (Scan now), use *Add by name…*, or lift it away and put down the next card.
+**When a card can't be recognised**, the app says why, for example that the picture is too dark or blurry, and what to try. It reads that card once and doesn't keep trying by itself, not even after the camera restarts or a foil's shine moves. Fix the light or the card's position and press **Space** (Scan now), use *Add by name…*, or lift it away and put down the next card.
 
 #### Using your phone as the camera
 A phone camera is usually much sharper than a webcam. It's free:
@@ -218,8 +175,8 @@ A phone camera is usually much sharper than a webcam. It's free:
 The app remembers the phone and connects to it again next time. If the Wi-Fi drops, it reconnects on its own.
 
 #### Languages and foils
-- **Language:** cards printed in another language are recognised as that printing (e.g. the German *Blitzschlag*), and the preview says *· German*. The AI reads the language from the card. When a card is matched by picture only, the app checks whether the rules text matches the English card; if it doesn't, it asks the AI which language it is. Without the AI it adds a note instead, and you can pick the language under *Other printing*. Scryfall often has no prices for other languages, so the English printing's price is used.
-- **Foil:** printings that were only ever made in foil (or never) are set right automatically, using Scryfall. For the rest, the AI looks for a foil, and the picture is checked for a rainbow sheen that the normal card doesn't have. The picture has the last word: if the AI says foil but the picture shows no sheen (coloured or uneven light can fool the AI), *Foil* stays off and the card's note says so. If the picture alone says "foil", the *Foil* switch turns on but the card is marked *please check*, so it's never added as a foil without you seeing it. The sheen check undoes the lamp's tint first and ignores what a lamp does: shiny spots where it reflects, and colours that are only paler or stronger than the card's own. A foil adds *other* colours. In our tests on real card pictures under a simulated webcam (tinted lamps, uneven light, up to three reflections), no normal card was taken for a foil, and about 4 in 5 foils with a clear sheen were noticed. A faint sheen can be missed: switch *Foil* on yourself for those.
+- **Language:** cards are recognised by their artwork, so a card in another language is found too, as its English printing. If the rules text doesn't match the English card, the result says so: pick the language under *Other printing*. Scryfall often has no prices for other languages, so the English printing's price is used.
+- **Foil:** you say whether a card is a foil, with the *Foil* switch before you add it (or **✦ Foil** in the scan list). Printings that were only ever made in foil are marked foil by themselves, from Scryfall's card data.
 
 #### Keep scanning mode (for piles of cards)
 Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep feeding cards under the camera, and each one goes into the **scan list** instead of straight into your collection:
@@ -303,19 +260,19 @@ Cards with a different picture on the back (transform cards, modal double-faced 
 
 Cards stored by an older version of the app are checked on Scryfall the first time you look at them, and the answer is saved.
 
-### Picture matching (for poor webcams)
-Press **Download** in the *Picture matching* box on the Scan tab, once. The app fetches a small picture of every Magic card from Scryfall (about 50,000 pictures, ~600 MB, around 20 minutes) and keeps a fingerprint of each plus the picture itself in greyscale (about 360 MB in all). You can keep scanning while it runs, and **Pause** / **Resume** whenever you like. New sets are added automatically once a month.
+### Picture matching (how cards are recognised)
+The app recognises cards by their picture, so it needs the pictures first. It offers to download them the first time it starts; or press **Download** in the *Picture matching* box on the Scan tab, once. The app fetches a small picture of every Magic card from Scryfall (about 50,000 pictures, ~600 MB, around 20 minutes) and keeps a fingerprint of each plus the picture itself in greyscale (about 360 MB in all). You can keep scanning while it runs, and **Pause** / **Resume** whenever you like. The newest sets come first, and cards released later are added automatically once a week (press **Update** to get them at once).
 
-This database is the app's main way of recognising cards. For each scan, the photo's fingerprint picks the 40 most likely cards, and those are checked point by point against their pictures on your PC: closest first, a few at a time, on several processor cores at once. As soon as one stands out clearly, the rest aren't checked, and the answer is there straight away: no AI, nothing to wait for, and it works offline. (The card's details are fetched from Scryfall while the pictures are compared.) If none of the 40 matches at all (glare can push a card's fingerprint down the list), it checks further, up to 200. If it's close but not quite sure, the closest few are checked against Scryfall's bigger pictures. Only then is the AI asked. In our tests (120 random real cards among 8,000 artworks, through a simulated webcam with glare, tinted light, and small blurry photos) the database alone recognised 355 of 360 photos with certainty, never picked a wrong card, and took about 0.2 seconds per scan (it was 0.8 before cards stopped being checked once one is clear).
+For each scan, the photo's fingerprint picks the 40 most likely cards, and those are checked point by point against their pictures on your PC: closest first, a few at a time, on several processor cores at once. As soon as one stands out clearly, the rest aren't checked, and the answer is there straight away. (The card's details are fetched from Scryfall while the pictures are compared, so that part needs the internet.) If none of the 40 matches at all (glare can push a card's fingerprint down the list), it checks further, up to 200. If it's close but not quite sure, the closest few are checked against Scryfall's bigger pictures. In our tests (120 random real cards among 8,000 artworks, through a simulated webcam with glare, tinted light, and small blurry photos) the database alone recognised 355 of 360 photos with certainty, never picked a wrong card, and took about 0.2 seconds per scan (it was 0.8 before cards stopped being checked once one is clear).
 
 **Index from an older version?** It has fingerprints only. Picture matching still works (it fetches the few pictures it needs as you scan and keeps them), and **Update** in the *Picture matching* box downloads them all.
 
-With it, cards are recognised from their artwork and frame, so blurry or tiny text doesn't matter. It also works without the AI, and it's faster. The result says how the card was found: *Matched by picture (N matching points)*, *Read by AI, confirmed by picture*, or *Read by AI; the picture couldn't confirm it*. Only clear picture matches count as "high" confidence, so **Auto-add confident** never adds a card the picture didn't confirm. Points only count when they line up the way the same card would, straight onto it, so a different card can't collect points by coincidence. In our tests with real card pictures and a simulated webcam, the app was sure of the right card in every clear photo and in about 9 in 10 small, blurry ones, and never sure of a wrong one.
+Cards are recognised from their artwork and frame, so blurry or tiny text doesn't matter. The result says how sure it is: *Matched by picture (N matching points)*, or *Best guess by picture: please check*. Only clear picture matches count as "high" confidence, so **Auto-add confident** never adds a guess. Points only count when they line up the way the same card would, straight onto it, so a different card can't collect points by coincidence. In our tests with real card pictures and a simulated webcam, the app was sure of the right card in every clear photo and in about 9 in 10 small, blurry ones, and never sure of a wrong one.
 
 ### Which printing (set)
 Many cards are reprinted with the very same artwork, so the artwork can't tell you the set. What differs is small: the set symbol and its colour (rarity), the collector number and set code at the bottom, the frame, the border, a stamp. Once the picture index knows the card (it keeps one printing per artwork), the app asks Scryfall for every printing with that very artwork (up to 12), downloads their pictures (once; they're kept), lines them up exactly with your photo and compares only the spots where two printings really differ. The printing your photo is closest to on those spots wins. So the same card comes out as the same printing scan after scan.
 
-In our tests (1,500 real Scryfall pictures of 40 much-reprinted cards, 260 artworks shared by several printings, through a simulated webcam) it found the right printing 96% of the time on clear and on ordinary photos and 91% on small blurry ones; picking by the artwork alone managed 59-72%. When two printings are practically identical (a surge foil and its plain printing, a reprint in *The List*), the result says *the set could also be …: check it (Choose printing)* and the confidence is "medium". Pick the right one with **Choose printing** and the app remembers it: next time that card can't be told apart, it takes the printing you chose. It adds about half a second to a scan (about a second more the first time a card is scanned).
+In our tests (1,500 real Scryfall pictures of 40 much-reprinted cards, 260 artworks shared by several printings, through a simulated webcam) it found the right printing 96% of the time on clear and on ordinary photos and 91% on small blurry ones; picking by the artwork alone managed 59-72%. When two printings are practically identical (a surge foil and its plain printing, a reprint in *The List*), the result says *the set could also be …: check it (Other printing)* and the confidence is "medium". Pick the right one with **Other printing** and the app remembers it: next time that card can't be told apart, it takes the printing you chose. It adds about half a second to a scan (about a second more the first time a card is scanned).
 
 ### Camera tuning
 The app uses your webcam's highest resolution (up to 1080p). The first time you hold a card under a camera, it **tunes the camera** for about 10 seconds: it tries focus positions and, if there's glare or the card is dark, a few exposure levels, and keeps whatever gives the clearest picture. Hold the card still while it does. The result is remembered per camera; press **Tune** next to the camera menu to do it again (e.g. after moving the lamp). Many cheap webcams don't allow manual focus or exposure: then the app says so and relies on its picture cleanup.
@@ -323,16 +280,13 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 **If the picture goes black or freezes:** the app notices by itself and restarts the camera after about 2–3 seconds (8 seconds for a phone camera), keeping your camera settings. If it keeps going black after 3 tries it stops and tells you; check the USB cable (try another port, ideally directly on the PC rather than a hub) and that nothing covers the lens, then press **Restart** next to the camera menu. You can press **Restart** at any time.
 
 ### Faster scanning
-- **Download the picture index** (*Picture matching* on the Scan tab, once). Cards it recognises by their picture don't need the AI at all, which takes a fraction of a second instead of several.
-- **Live recognition** (with the picture index): from the moment a card shows under the camera, the camera's picture is matched against the index over and over, about 0.15 seconds a look. One very clear match, or two looks that agree, and that's the card, usually about half a second after you put it down. You don't need to hold it still. In our tests on 360 single webcam frames of real cards, 314 were clear in one look, 34 needed a second, 12 weren't sure, and none named a wrong card.
-- If live recognition isn't sure after a second (a glare spot, a card the index doesn't have yet), the card is read the full way: the last few frames are combined into a cleaner picture, Scryfall's bigger pictures are checked, and then the AI is asked. That waits until the card is still. A soft, cheap webcam is never as sharp as a good one: after the first few cards, the app learns how sharp yours usually is, and doesn't wait for more than that. (At most it waits 1.2 seconds.)
-- The local AI stays loaded for 30 minutes after a scan, and it starts loading as soon as the app opens. So only the very first card after a long break waits for it.
-- On a PC without a strong graphics card, the **Faster** model in *Set up local AI* (Qwen3-VL 4B) reads cards about twice as fast as the default, a little less accurately.
+- **Live recognition:** from the moment a card shows under the camera, the camera's picture is matched against the index over and over, about 0.15 seconds a look. One very clear match, or two looks that agree, and that's the card, usually about half a second after you put it down. You don't need to hold it still. In our tests on 360 single webcam frames of real cards, 314 were clear in one look, 34 needed a second, 12 weren't sure, and none named a wrong card.
+- If live recognition isn't sure after a second (a glare spot, a card the index doesn't have yet), the card is read the full way: the last few frames are combined into a cleaner picture, and Scryfall's bigger pictures are checked. That waits until the card is still. A soft, cheap webcam is never as sharp as a good one: after the first few cards, the app learns how sharp yours usually is, and doesn't wait for more than that. (At most it waits 1.2 seconds.)
 
 ### Tips for good scans
 - Use a plain background. A mid-grey or coloured playmat is best: on a black playmat, black-bordered cards blend in.
 - In dim light, or when a card's black border blends into the table, the scanner still finds the whole card. It spots the coloured frame inside the border and adds the border's usual width.
-- Use even light and avoid glare, especially on foils and sleeves. (Glare makes cards harder to recognise; the foil check ignores it.)
+- Use even light and avoid glare, especially on foils and sleeves. (Glare makes cards harder to recognise.)
 - Fill about a third of the frame with the card. Mount the webcam above the table, pointing down.
 - The outline is green when a card is found and orange while it is being read.
 - Keep the whole card in view, not touching the edge of the picture.
@@ -348,10 +302,8 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 ```
 mtg_scanner/
   camera.py      webcam and phone capture, card detection, perspective warp
-  setup_ai.py, ai_setup_window.py   one-click Ollama install + model download
   visual.py      picture cleanup, card fingerprints, picture index, point matching
-  recognize.py   combines picture matching and the AI reading into one answer
-  identify.py    readers: local AI via Ollama, Tesseract OCR, optional Claude
+  recognize.py   recognises a card by its picture, and says how sure it is
   scryfall.py    Scryfall API client (rate-limited, caches images)
   collection.py  SQLite collection and binders, prices, price history, CSV export
   csv_import.py  reads other apps' collection CSVs and matches the cards on Scryfall
@@ -364,7 +316,7 @@ mtg_scanner/
   history.py     the scan history (last 300 scans, with photos)
   shortcuts.py   the keyboard shortcuts listed in Settings
   update_window.py  the ⟳ button and the App updates window
-  settings_window.py  the ⚙ Settings window (colour, scanning: sounds, AI, foils; daily prices)
+  settings_window.py  the ⚙ Settings window (colour, scan sounds, backups, daily prices, advanced)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion
   scan_list.py   the Keep scanning list (saved to scan_list.json until you add the cards)
   tags.py        Scryfall tags and the background tagger
@@ -393,7 +345,7 @@ It comes with no warranty.
 Copyright (C) 2026 peterdc201
 
 The parts it uses have their own licences (OpenCV and Requests: Apache 2.0; NumPy: BSD; Pillow:
-HPND; CustomTkinter: MIT; Qwen3-VL: Apache 2.0), all of which allow this. Card data and pictures come
+HPND; CustomTkinter: MIT), all of which allow this. Card data and pictures come
 from [Scryfall](https://scryfall.com); Magic: The Gathering is © Wizards of the Coast, and this app
 isn't made or endorsed by them.
 

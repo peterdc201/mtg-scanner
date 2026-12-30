@@ -52,8 +52,8 @@ def self_test(report: Path) -> int:
         import cv2
         import numpy
 
-        from . import camera, csv_import, gui, identify, prices, recognize, scryfall, updater
-        assert all((csv_import, gui, identify, prices, recognize, scryfall, updater))   # all loaded
+        from . import camera, csv_import, gui, prices, recognize, scryfall, updater
+        assert all((csv_import, gui, prices, recognize, scryfall, updater))   # all loaded
         from .collection import Collection
         with tempfile.TemporaryDirectory() as tmp:
             col = Collection(Path(tmp) / "collection.db")
@@ -79,12 +79,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Scan Magic cards with a webcam.")
     parser.add_argument("--camera", type=int, default=None,
                         help="webcam number to start with (0, 1, 2 …); normally pick it in the app")
-    parser.add_argument("--reader", choices=["local", "ocr", "claude"], default="local",
-                        help="local: vision model on this PC via Ollama (default); "
-                             "ocr: Tesseract; claude: send photos to Anthropic's API")
-    parser.add_argument("--model", help="model name, e.g. qwen3-vl:8b-instruct (local) or claude-opus-5-5")
-    parser.add_argument("--ollama-url", default="http://localhost:11434",
-                        help="where Ollama is running (default: this PC)")
+    for old in ("--reader", "--model", "--ollama-url"):      # (from older versions' shortcuts)
+        parser.add_argument(old, help=argparse.SUPPRESS)
     parser.add_argument("--data", type=Path, default=Path.home() / ".mtg_scanner",
                         help="folder for the collection database and image cache")
     parser.add_argument("--self-test", type=Path, metavar="REPORT", help=argparse.SUPPRESS)
@@ -104,8 +100,7 @@ def main() -> None:
             root.destroy()
             return
         from .gui import App
-        App(root, args.data, camera_index=args.camera, reader_pref=args.reader,
-            model=args.model, ollama_url=args.ollama_url)
+        App(root, args.data, camera_index=args.camera)
     except Exception:
         # without this the window would just never appear (there's no console to show the error)
         crashlog.write("start", *sys.exc_info())

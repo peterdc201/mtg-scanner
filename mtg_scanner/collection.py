@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import sqlite3
 import threading
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .alerts import Alert
 from .undo import UndoLog
 from .prices import Prices
 from .scryfall import back_image_url, card_text, image_url
@@ -103,6 +106,28 @@ CREATE TABLE IF NOT EXISTS price_history (
     price_eur_foil REAL,
     price_tix REAL,
     PRIMARY KEY (scryfall_id, day)
+);
+-- What deck checks need to know about a card (legal formats, Game Changer ...), from Scryfall.
+CREATE TABLE IF NOT EXISTS card_facts (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    at REAL NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS price_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scryfall_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    set_code TEXT,
+    collector_number TEXT,
+    foil INTEGER NOT NULL DEFAULT 0,
+    direction TEXT NOT NULL,               -- above / below
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL,
+    market TEXT NOT NULL,
+    last_price REAL,
+    hit INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tagged_names (
     name TEXT PRIMARY KEY COLLATE NOCASE,
@@ -351,6 +376,79 @@ class Collection:
     @undoable(lambda self, row_id: f"removing {_row_name(self, row_id)}")
     def delete(self, row_id: int) -> None:
         self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
+
+    @undoable("taking a card out")
+    def take_out(self, scryfall_id: str, foil: bool, condition: str, quantity: int) -> int:
+        """Take copies of a printing out of the collection: this condition first, then any other, the
+        biggest pile first. Returns how many weren't there."""
+        rows = self.db.execute("SELECT id, quantity FROM cards WHERE scryfall_id=? AND foil=? "
+                               "ORDER BY condition != ?, quantity DESC", (scryfall_id, int(foil), condition)).fetchall()
+        for r in rows:
+            n = min(quantity, r["quantity"])
+            if n > 0:
+                self.change_quantity(r["id"], -n)
+                quantity -= n
+        return quantity
+
+    @locked
+    def owned_numbers(self) -> list[tuple[str, str, str]]:
+        """[(set code, set name, collector number)] of the different cards you own."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT DISTINCT set_code, set_name, collector_number FROM cards "
+            "WHERE set_code IS NOT NULL AND collector_number IS NOT NULL").fetchall()]
+
+    # -------------------------------------------------------- deck checks
+    @locked
+    def card_facts(self, names: list[str]) -> dict[str, dict]:
+        out = {}
+        for n in names:
+            r = self.db.execute("SELECT at, data FROM card_facts WHERE name=?", (n,)).fetchone()
+            try:
+                if r:
+                    out[n.lower()] = {**json.loads(r["data"]), "at": r["at"]}
+            except (ValueError, TypeError):
+                continue                       # (damaged: looked up again)
+        return out
+
+    @locked
+    def save_card_facts(self, facts: dict[str, dict]) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO card_facts (name, at, data) VALUES (?, ?, ?)",
+                            [(n, time.time(), json.dumps(f)) for n, f in facts.items()])
+        self.db.commit()
+
+    # ------------------------------------------------------- price alerts
+    @locked
+    def add_alert(self, card: dict, foil: bool, direction: str, amount: float, currency: str, market: str) -> int:
+        cur = self.db.execute(
+            "INSERT INTO price_alerts (scryfall_id, name, set_code, collector_number, foil, direction, amount, "
+            "currency, market, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (card["id"], card["name"], (card.get("set") or "").upper(), card.get("collector_number"), int(foil),
+             direction, amount, currency, market, _now()))
+        self.db.commit()
+        return cur.lastrowid
+
+    @locked
+    def alerts(self) -> list[Alert]:
+        return [Alert(r["id"], r["scryfall_id"], r["name"], r["set_code"] or "", r["collector_number"] or "",
+                      bool(r["foil"]), r["direction"], r["amount"], r["currency"], r["market"], r["last_price"],
+                      bool(r["hit"]), bool(r["seen"]))
+                for r in self.db.execute("SELECT * FROM price_alerts ORDER BY hit DESC, name COLLATE NOCASE, id")]
+
+    @locked
+    def alert_checked(self, alert_id: int, price: float, hit: bool, seen: bool) -> None:
+        self.db.execute("UPDATE price_alerts SET last_price=?, hit=?, seen=? WHERE id=?",
+                        (price, int(hit), int(seen), alert_id))
+        self.db.commit()
+
+    @locked
+    def alerts_seen(self) -> None:
+        self.db.execute("UPDATE price_alerts SET seen=1")
+        self.db.commit()
+
+    @locked
+    def delete_alert(self, alert_id: int) -> None:
+        self.db.execute("DELETE FROM price_alerts WHERE id=?", (alert_id,))
+        self.db.commit()
 
     @locked
     def owned(self, name: str, scryfall_id: str = "") -> tuple[list[tuple[str, int]], int]:

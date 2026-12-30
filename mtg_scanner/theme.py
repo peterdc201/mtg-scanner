@@ -480,6 +480,18 @@ def keep_on_screen(win, delay: int = 200) -> None:
     win.after(delay, fit)
 
 
+def window(root, heading: str, size: str) -> ctk.CTkToplevel:
+    """An empty window belonging to the main one; Escape closes it."""
+    win = ctk.CTkToplevel(root)
+    win.title(heading)
+    win.geometry(size)
+    win.configure(fg_color=BG)
+    win.transient(root)
+    win.bind("<Escape>", lambda e: win.destroy())
+    keep_on_screen(win)
+    return win
+
+
 def form_dialog(root, heading: str, fields: list[dict], ok_text="OK") -> dict | None:
     """Small modal form. fields: [{key, label, kind: text|choice|number, default, options}]."""
     win = ctk.CTkToplevel(root)

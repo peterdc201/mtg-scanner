@@ -98,7 +98,7 @@ def test_starts_and_shows_the_camera(app):
 
 
 def test_scanning_a_card(app, monkeypatch):
-    def identify(img):
+    def identify(img, early=None):
         return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name="Lightning Bolt", confidence="high"),
                                 points=0)
     monkeypatch.setattr(app, "_can_recognise", lambda: True)

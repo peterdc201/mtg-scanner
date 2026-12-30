@@ -25,7 +25,7 @@ def counting(app, monkeypatch):
     """The app with a pretend card under the camera, and the reads counted."""
     calls = []
 
-    def identify(img):
+    def identify(img, early=None):
         calls.append(time.monotonic())
         return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name=CARD["name"], confidence="high"),
                                 points=0)

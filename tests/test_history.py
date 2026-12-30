@@ -38,7 +38,7 @@ def test_damaged_lines_are_skipped(tmp_path):
 
 def test_a_scan_shows_up_and_can_be_shown_again(app, monkeypatch):
     monkeypatch.setattr(app, "_can_recognise", lambda: True)
-    monkeypatch.setattr(app.recognizer, "identify", lambda img: recognize.Result(
+    monkeypatch.setattr(app.recognizer, "identify", lambda img, early=None: recognize.Result(
         card=dict(CARD), reading=recognize.CardReading(name=CARD["name"], confidence="high"), points=0))
     monkeypatch.setattr(app.scryfall, "image_path_for_url", lambda u: DATA / "card.jpg")
     monkeypatch.setattr(app.scryfall, "prints_of", lambda c: [c])

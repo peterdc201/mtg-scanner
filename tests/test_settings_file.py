@@ -12,7 +12,7 @@ from mtg_scanner import gui as G
 app = test_app.app
 KEYS = ["accent", "advanced", "camera", "camera_manual", "camera_name", "camera_source", "camera_tuning",
         "camera_url", "daily_prices", "picture", "pictures_offered", "price_currency",
-        "price_market", "prices_all_markets", "prices_updated", "printings", "scan_mode", "sounds",
+        "price_market", "prices_all_markets", "prices_updated", "printings", "scan_mode", "sort_limit", "sort_rule", "sounds",
         "tidied_for", "update_check"]
 BAD = ["x", [1, 2], {"a": None}, None, 10**12, -5, 3.7, True, {"brightness": "loud", "zoom": math.inf}]
 
@@ -36,6 +36,8 @@ def test_wrong_kinds_are_left_out(bad):
             assert isinstance(v, bool)
         elif k in G._TEXT_SETTINGS:
             assert isinstance(v, str)
+        elif k == "sort_limit":
+            assert isinstance(v, float) and 0 <= v < 1e6
         elif k == "camera":
             assert isinstance(v, int) and 0 <= v < 64
         else:

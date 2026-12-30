@@ -358,6 +358,11 @@ def parse_decklist(text: str) -> list[dict]:
     return entries
 
 
+def _front(name: str) -> str:
+    """"Fire // Ice" (or "Fire/Ice") -> "Fire": Scryfall looks up two-part cards by their first name."""
+    return re.split(r"\s*//?\s*", name)[0] or name
+
+
 def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[int, list[str]]:
     """Add a pasted decklist to a deck. Returns (cards added, names not found)."""
     entries = parse_decklist(text)
@@ -366,9 +371,9 @@ def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[in
         if e["set"] and e["number"]:
             idents.append({"set": e["set"].lower(), "collector_number": e["number"]})
         elif e["set"]:
-            idents.append({"name": e["name"], "set": e["set"].lower()})
+            idents.append({"name": _front(e["name"]), "set": e["set"].lower()})
         else:
-            idents.append({"name": e["name"]})
+            idents.append({"name": _front(e["name"])})
     found, _ = scryfall.collection(idents)
 
     by_name, by_print = {}, {}
@@ -383,7 +388,7 @@ def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[in
         card = None
         if e["set"] and e["number"]:
             card = by_print.get((e["set"].lower(), e["number"]))
-        card = card or by_name.get(e["name"].lower())
+        card = card or by_name.get(e["name"].lower()) or by_name.get(_front(e["name"]).lower())
         if card:
             cards.append((card, e["qty"], e["board"]))
         else:

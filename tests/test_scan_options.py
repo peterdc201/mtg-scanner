@@ -44,7 +44,7 @@ def test_scan_now_says_whats_missing(app, monkeypatch):
 
 
 def test_no_internet_is_said(app, monkeypatch):
-    def offline(img):
+    def offline(img, early=None):
         raise requests.ConnectionError("no route")
     monkeypatch.setattr(app.recognizer, "identify", offline)
     app._start_scan(test_app.np.zeros((880, 630, 3), "uint8"))

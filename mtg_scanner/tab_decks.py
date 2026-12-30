@@ -14,6 +14,7 @@ from . import theme as T
 from .cardview import CardView
 from .collection import row_to_card
 from .decks import BOARD_LABEL, FORMATS, Decks, import_decklist, looks_like_decklist, moxfield_deck_url, parse_decklist
+from .deck_windows import DeckCheck, TestHand, curve_window
 from .tags import ALL_TAGS, TAGS
 
 STATUS = {  # status -> (label, table tag)
@@ -76,12 +77,16 @@ class DecksTab(ctk.CTkFrame):
         T.button(head, "Delete", self.delete_deck, danger=True, width=70).pack(side="right")
         T.button(head, "Rename", self.rename_deck, width=76).pack(side="right", padx=6)
 
-        opts = ctk.CTkFrame(body, fg_color="transparent")
-        opts.pack(fill="x", pady=(10, 0))
+        wide = T.WrapRow(body)
+        wide.pack(fill="x", pady=(10, 0))
+        opts = wide.left
+        T.button(wide.right, "Test hand", lambda: self.open_window(TestHand), width=86).pack(side="right")
+        T.button(wide.right, "Mana curve", lambda: self.open_window(curve_window), width=96).pack(side="right", padx=6)
+        T.button(wide.right, "Check deck", lambda: self.open_window(DeckCheck), width=96).pack(side="right")
         self.fmt = tk.StringVar(value="Commander")
         T.option_menu(opts, FORMATS, self.fmt, command=self.set_format, width=130).pack(side="left")
         self.built = tk.BooleanVar(value=True)
-        T.switch(opts, "Built: reserve its cards from my collection", self.built,
+        T.switch(opts, "Built: reserve its cards", self.built,
                  command=self.set_built).pack(side="left", padx=16)
 
         stats = ctk.CTkFrame(body, fg_color="transparent")
@@ -451,6 +456,17 @@ class DecksTab(ctk.CTkFrame):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self.decks.export_text(self.deck_id))
             self.app.set_status(f"Saved {path}", "ok")
+
+    def open_window(self, kind):
+        """The deck check, the mana curve or a test hand for this deck."""
+        deck = self.decks.get(self.deck_id) if self.deck_id else None
+        if not deck:
+            return None
+        lines = self.decks.lines(self.deck_id)
+        if not any(l.board != "side" for l in lines):
+            messagebox.showinfo(deck["name"], "This deck has no cards yet.")
+            return None
+        return kind(self, deck, lines)
 
     def show_missing(self) -> None:
         deck = self.decks.get(self.deck_id) if self.deck_id else None

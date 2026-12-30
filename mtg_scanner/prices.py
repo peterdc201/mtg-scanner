@@ -127,6 +127,18 @@ class Prices:
         p = card.get("prices") or {}
         return _num(p.get(self.market.key)), _num(p.get(self.market.foil_key)) if self.market.foil_key else None
 
+    def price_in(self, card: dict, foil: bool, market: str, currency: str) -> float | None:
+        """A Scryfall card's price in one market (by label), in one currency, whatever is chosen now."""
+        m = BY_LABEL.get(market)
+        if m is None:
+            return None
+        p = card.get("prices") or {}
+        value = (_num(p.get(m.foil_key)) if foil and m.foil_key else None) or _num(p.get(m.key))
+        if value is None or currency == m.currency:
+            return value
+        a, b = self.rates.get(m.currency), self.rates.get(currency)
+        return value * b / a if a and b else None
+
     def sql_unit_price(self, alias: str = "c") -> str:
         """SQL for one copy's price in the chosen market (fixed column names only)."""
         m, a = self.market, (alias + "." if alias else "")

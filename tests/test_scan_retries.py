@@ -144,11 +144,11 @@ def scanner(request, monkeypatch):
     app._restarted = 0.0
     calls = []
 
-    def fails(img):
+    def fails(img, early=None):
         calls.append(time.monotonic())
         raise recognize.NotRecognised("Couldn't recognise this card: the picture is blurry. Hold it still.")
 
-    def works(img):
+    def works(img, early=None):
         calls.append(time.monotonic())
         n = RealisticWebcam.card
         return recognize.Result(card={**CARD, "id": f"card-{n}", "name": f"Card {n}"},
@@ -259,7 +259,7 @@ class Unexpected(BaseException):
 
 
 def test_reader_that_dies_is_reported(scanner, monkeypatch):
-    def dies(img):
+    def dies(img, early=None):
         scanner.calls.append(time.monotonic())
         raise Unexpected()
     monkeypatch.setattr(scanner.recognizer, "identify", dies)
@@ -274,7 +274,7 @@ def test_read_that_hangs_is_given_up(scanner, monkeypatch):
     import threading
     release = threading.Event()
 
-    def hangs(img):
+    def hangs(img, early=None):
         scanner.calls.append(time.monotonic())
         release.wait(30)
         return recognize.Result(card=dict(CARD), reading=recognize.CardReading(name="Late card", confidence="high"),

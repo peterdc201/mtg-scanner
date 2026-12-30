@@ -4,7 +4,7 @@
 
 Scan Magic: The Gathering cards with a webcam. Each card is recognised by its picture, **on your own PC**, Scryfall supplies the image, rules text and prices, and the cards go into a local collection you can search, sort and export.
 
-**Privacy:** card photos never leave your computer. The only thing sent over the internet is which card it is, when the app looks it up on Scryfall.
+**Privacy:** card photos never leave your computer. What goes over the internet is which card it is, when the app looks it up on Scryfall, and a deck's card names if you press *Check combos* (see *Decks*).
 
 ## How it works
 
@@ -179,7 +179,7 @@ The app remembers the phone and connects to it again next time. If the Wi-Fi dro
 - **Foil:** you say whether a card is a foil, with the *Foil* switch before you add it (or **✦ Foil** in the scan list). Printings that were only ever made in foil are marked foil by themselves, from Scryfall's card data.
 
 #### Keep scanning mode (for piles of cards)
-Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep feeding cards under the camera, and each one goes into the **scan list** instead of straight into your collection:
+Pick **Keep scanning** on the right of the Scan tab. Now you just keep feeding cards under the camera, and each one goes into the **scan list** instead of straight into your collection:
 
 1. **Swap cards.** Put a card down, wait for "→ scan list", then lift it away or simply slide the next card on top.
 2. **Same card again?** For another copy of the same card, lift the first one away before putting the next down, or press **+** in the list afterwards. (Sliding an identical card on top looks like the same card still lying there, so it isn't counted twice.)
@@ -196,7 +196,16 @@ Pick **Mode: Keep scanning** on the right of the Scan tab. Now you just keep fee
 
 The scan list is saved as you go, so closing the app (or a crash) doesn't lose it: it's still there next time. **Clear** empties it without adding anything. The *Foil* and *Condition* settings stay on for every card you scan until you change them. Your mode choice is remembered.
 
+#### Batch and Sort
+- **Batch** (under *Condition*): for a pile that's **all foil**, or **all from one set**. Set it once, scan the pile, switch it off. Knowing the set clears up most "the set could also be…" warnings, and it's quicker: there are no other sets to compare. A card that isn't from that set is marked to check. Batch settings are off again when the app restarts.
+- **Sort** helps you sort cards into piles while you scan. Pick a rule: **price** (with your own split, like $2), **colour**, **card type**, **rarity**, **set** or **first letter**. Each scan then says in big letters over the camera picture which pile the card goes on.
+
+#### Trade mode
+Pick **Trade** (next to *Keep scanning*) to see whether a trade is fair. Scan the cards you give, switch to **Their cards**, and scan what you get. Both totals and the difference are shown, in the market and currency chosen at the top. The list works as in *Keep scanning* (amounts, foil, *Fix…*, *Other printing*). **Finish trade…** takes your cards out of the collection and puts theirs in the chosen binder; Undo takes the whole trade back. To only compare, press **Clear** on each side instead.
+
 ### Collection
+- **Sets:** how much of each set you own (*3 / 269*). Pick a set to see the cards you're missing, their prices and what they cost together; **Copy list** copies them for a shop. Only the cards in the set's own numbering count; showcase, extended-art and other special versions are listed as *extras*, and shown with **Special versions too**.
+- **Alerts:** right-click a card and choose **Price alert…** to be told when it goes above or below a price. Cards you don't own can be added by name in the **Alerts** window. Prices are checked once a day, when the app is open; when an alert goes off, a button appears at the top.
 - **Binders:** split the collection into binders (Main, Trade, Rares…). Pick the binder to look at from the **Binder** drop-down at the top; it shows how many cards each one holds, and *All binders* shows everything. Use **+ New binder** (also at the bottom of the drop-down), **Rename** and **Delete** to manage them; deleting a binder moves its cards back to Main.
 - **Table:** search and sort the cards. **IN DECKS** shows how many copies of that card your built decks are using.
 - **Moving cards between binders**, three ways:
@@ -228,6 +237,10 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
 - **Built** switch: when it's on, the deck **reserves** its cards, so they stop counting as free for other decks. Turn it off for deck ideas you haven't put together yet.
 - **Missing cards:** a shopping list with the total cost, which you can copy or save. **Cardmarket wants** copies it in Cardmarket's layout and opens your *Wants* lists there: make or open a list, press *Add decklist* and paste. **TCGplayer** copies it and opens TCGplayer's *Mass Entry* page: paste it there.
 - **Export:** saves the decklist as text.
+- **Check deck:** is the deck allowed in its format? It lists banned cards, too many copies, a wrong deck size, and for Commander a missing or wrong commander and cards outside its colours. The facts come from Scryfall and are kept for a week. *Casual* decks only get the size checked.
+- **Commander bracket** (in *Check deck*): which bracket (1 to 5) the deck is in and why, by [Wizards' rules of December 2026](https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026): Game Changers, permanent fast mana, mass land denial, extra turns and combos. **Check combos** sends the deck's card names, and nothing else, to [Commander Spellbook](https://commanderspellbook.com), a free combo database, and lists the combos in the deck. It's a guide: intent counts too, so talk to your table.
+- **Mana curve:** how many cards cost 0, 1, 2 … 7 or more, the average, and the chance of 2 to 4 lands in your opening hand.
+- **Test hand:** draws practice hands from the deck, with mulligans and further draws.
 
 Decks match cards **by name**: any printing you own counts.
 
@@ -280,6 +293,7 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 **If the picture goes black or freezes:** the app notices by itself and restarts the camera after about 2–3 seconds (8 seconds for a phone camera), keeping your camera settings. If it keeps going black after 3 tries it stops and tells you; check the USB cable (try another port, ideally directly on the PC rather than a hub) and that nothing covers the lens, then press **Restart** next to the camera menu. You can press **Restart** at any time.
 
 ### Faster scanning
+- **The card first, the set after:** the card shows as soon as it's recognised; which set it's from is filled in a moment later (a few seconds the first time a much-reprinted card is scanned). You can already swap in the next card, or press Enter: it's added once its set is known (if the set isn't certain, it asks you to check first).
 - **Live recognition:** from the moment a card shows under the camera, the camera's picture is matched against the index over and over, about 0.15 seconds a look. One very clear match, or two looks that agree, and that's the card, usually about half a second after you put it down. You don't need to hold it still. In our tests on 360 single webcam frames of real cards, 314 were clear in one look, 34 needed a second, 12 weren't sure, and none named a wrong card.
 - If live recognition isn't sure after a second (a glare spot, a card the index doesn't have yet), the card is read the full way: the last few frames are combined into a cleaner picture, and Scryfall's bigger pictures are checked. That waits until the card is still. A soft, cheap webcam is never as sharp as a good one: after the first few cards, the app learns how sharp yours usually is, and doesn't wait for more than that. (At most it waits 1.2 seconds.)
 
@@ -323,6 +337,9 @@ mtg_scanner/
   decks.py       decks, availability (have / in use / missing), decklist import/export
   gui.py         main window and the Scan tab
   tab_collection.py, tab_decks.py   the Collection and Decks tabs
+  scan_helpers.py, piles.py, trade.py   batch settings, sorting into piles, Trade mode
+  collection_windows.py, set_progress.py, alerts.py   set completion and price alerts
+  deck_windows.py, deck_rules.py    format check, Commander bracket, mana curve, test hands
   cardview.py, theme.py             shared card preview, colours and widgets
 run_scanner.py                      entry point for the standalone program
 constraints.txt                     exact versions of the parts the app is tested with

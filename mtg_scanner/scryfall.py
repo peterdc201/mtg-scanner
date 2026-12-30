@@ -261,6 +261,57 @@ class Scryfall:
                 break
         return out
 
+    def _all_pages(self, params: dict, patient: bool = False) -> list[dict]:
+        """Every card a search finds, all pages."""
+        out, url = [], API + "/cards/search"
+        while url and is_allowed_url(url, API_HOSTS):
+            resp = self._get(url, params, patient)
+            if resp.status_code == 404:          # nothing found
+                break
+            if resp.status_code != 200:
+                raise ScryfallError(f"Scryfall {resp.status_code}: {resp.text[:200]}")
+            data = resp.json()
+            out += data.get("data", [])
+            url, params = (data.get("next_page"), None) if data.get("has_more") else (None, None)
+        return out
+
+    def _kept(self, key: str, max_age: float, fetch) -> list:
+        """What fetch() gives, kept on this PC; when it can't be reached, what was kept earlier."""
+        kept = self.printings.get(key)
+        if kept is not None and kept[0] >= time.time() - max_age:
+            return kept[1]
+        try:
+            data = fetch()
+        except (requests.RequestException, ScryfallError, ValueError):
+            if kept is not None:
+                return kept[1]
+            raise
+        self.printings.put(key, data)
+        return data
+
+    def names_where(self, query: str) -> set[str]:
+        """The names (lower case) of every card a search finds. Kept for a week."""
+        return set(self._kept("names:" + query, 7 * 24 * 3600, lambda: [
+            c["name"].lower() for c in self._all_pages({"q": query, "unique": "cards"})]))
+
+    def sets(self) -> dict[str, dict]:
+        """{set code: Scryfall's set}. Kept for a day."""
+        def fetch():
+            data = self._json("/sets") or {}
+            return [{k: s.get(k) for k in ("code", "name", "card_count", "printed_size", "released_at", "set_type",
+                                           "digital")} for s in data.get("data", [])]
+        return {s["code"]: s for s in self._kept("sets", 24 * 3600, fetch)}
+
+    def set_cards(self, code: str) -> list[dict]:
+        """Every card of a set, by number. Kept for a day (prices move)."""
+        if not SET_CODE_RE.match(code):
+            return []
+        keep = ("id", "name", "set", "set_name", "collector_number", "rarity", "prices", "image_uris", "card_faces",
+                "type_line", "mana_cost", "oracle_text", "scryfall_uri", "finishes", "lang")
+        return self._kept("set:" + code.lower(), 24 * 3600, lambda: [
+            {k: c[k] for k in keep if k in c}
+            for c in self._all_pages({"q": f"set:{code.lower()}", "unique": "prints", "order": "set"})])
+
     def autocomplete(self, text: str) -> list[str]:
         data = self._json("/cards/autocomplete", {"q": text})
         return data.get("data", []) if data else []

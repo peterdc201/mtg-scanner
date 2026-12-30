@@ -78,6 +78,8 @@ class Recognizer:
         # the printing you picked for a card, by name: when the photo can't tell its printings
         # apart, that one is taken (so the same card comes out the same every time)
         self.preferred: dict[str, str] = {}
+        # "this batch is all from one set" (its code): only that set's printings are considered
+        self.only_set = ""
 
     # ------------------------------------------------------------ Scryfall
     def _prefetch(self, candidate) -> None:
@@ -269,6 +271,11 @@ class Recognizer:
             return best, []
         try:
             prints = self._printings_with_art(best)
+            if self.only_set:
+                prints = [c for c in prints if c.set_code.lower() == self.only_set] or prints
+                if len(prints) == 1:                 # nothing left to compare
+                    c = prints[0]
+                    return Match(best.points, c.key, c.scryfall_id, c.name, c.normal_url), []
             if len(prints) < 2:
                 return best, []
             # the printings with this art: they all match the photo well (other art hardly at all)
@@ -338,8 +345,13 @@ class Recognizer:
             self._same_art.popitem(last=False)
         return out
 
-    def _by_picture(self, img, photo, best: Match, raw=None) -> Result | None:
-        """The result for a card the picture is sure of (None if Scryfall doesn't know it)."""
+    def _by_picture(self, img, photo, best: Match, raw=None, early=None) -> Result | None:
+        """The result for a card the picture is sure of (None if Scryfall doesn't know it). early(card)
+        is called as soon as the card is known: which set it's from can take a few seconds more."""
+        if early is not None:
+            card = self._card(best.scryfall_id)
+            if card:
+                early(card)
         best, alike = self._printing(img if raw is None else raw, photo, best)
         card = self._card(best.scryfall_id)
         if not card:
@@ -352,6 +364,9 @@ class Recognizer:
             others = ", ".join(f"{c.set_code.upper()} #{c.number}" for c in alike[:4]) + \
                 (" …" if len(alike) > 4 else "")
             reading.notes += f" · the set could also be {others}: check it (Other printing)"
+        if self.only_set and card.get("set") != self.only_set:
+            reading.confidence = "medium"
+            reading.notes += f" · not a card from {self.only_set.upper()}, the set of this batch: check it"
         if self._text_differs(photo, best):
             reading.notes += (" · the text doesn't match the English card: if it's in another language, "
                               "pick that under Other printing")
@@ -370,12 +385,13 @@ class Recognizer:
         self._prefetch(ranked[0])           # its details are fetched while the next frame is checked
         return ranked[0], self._clear(ranked)
 
-    def finish(self, img: np.ndarray, match: Match) -> Result:
+    def finish(self, img: np.ndarray, match: Match, early=None) -> Result:
         """The full result for a card live recognition found (printing, details)."""
         clean = enhance(img)
-        return self._by_picture(clean, self._photo(clean), match, raw=img) or self.identify(img)
+        return self._by_picture(clean, self._photo(clean), match, raw=img, early=early) or \
+            self.identify(img)
 
-    def identify(self, img: np.ndarray) -> Result:
+    def identify(self, img: np.ndarray, early=None) -> Result:
         """The cards the fingerprint points to, checked against their pictures on this PC; if that
         isn't clear, the closest few against Scryfall's big pictures."""
         raw, img = img, enhance(img)
@@ -389,7 +405,7 @@ class Recognizer:
                 pool = {k: (by_key[k].scryfall_id, by_key[k].name, by_key[k].normal_url) for k in closest}
                 ranked = self._rank(photo, pool) or ranked
         if self._sure(ranked):
-            result = self._by_picture(img, photo, ranked[0], raw=raw)
+            result = self._by_picture(img, photo, ranked[0], raw=raw, early=early)
             if result is not None:
                 return result
         if ranked and ranked[0].points >= MIN_POINTS:

@@ -20,12 +20,13 @@ import cv2
 import requests
 from PIL import Image
 
-from . import backups, copies, crashlog, updater, window_icon
+from . import alerts, backups, copies, crashlog, updater, window_icon
 from . import theme as T
 from .camera import (MAX_ZOOM, PHONE_INDEX, Camera, CameraTuner, PhoneCamera, camera_names, clamp_centre,
                      find_card, list_cameras, phone_url, sharpness, warp_card, zoom_view)
 from .cardview import CardView
 from .collection import CONDITIONS, MAIN_BINDER, Collection
+from .collection_windows import AlertsWindow
 from .decks import Decks
 from .prices import CURRENCIES, MARKETS, TIX, Prices
 from .scryfall import LANGUAGE_NAMES, WEB_HOSTS, Scryfall, ScryfallError, is_allowed_url, with_english_prices
@@ -33,15 +34,17 @@ from .tab_collection import CollectionTab
 from .tab_decks import DecksTab
 from .recognize import CardReading, NotRecognised, Recognizer
 from .history import ScanHistory
+from .scan_helpers import ScanHelpers
 from .scan_list import ScanList
 from .tags import Tagger
 from .settings_window import SettingsWindow
 from .sounds import Sounds
+from .trade import MINE, Trade
 from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, adjust, best_of, fingerprint, sharpen, tone_table
 
 PREVIEW_W = 520           # the camera picture is looked at this wide (it's shown smaller in a small window)
-MIN_PREVIEW_W = 320
+MIN_PREVIEW_W = 280
 MIN_WINDOW = (1100, 640)  # fits a 1366x768 laptop, and a 1080p screen at 150 % scaling
 STABLE_FRAMES = 8        # card must be steady this many frames before auto-scan
 REMOVED_FRAMES = 10      # card must be gone this many frames before the next auto-scan
@@ -66,7 +69,8 @@ SCAN_TIMEOUT = 120.0      # a read still going after this long has hung: give up
 RESTART_GRACE = 10.0      # seconds after a camera restart in which the card under it isn't read again
 SWAP_CHECK_FRAMES = 6     # look for a swapped card every this many frames
 SWAP_CHECK_EVERY = 1.5    # ...and compare matching points at least this often (seconds)
-ONE_BY_ONE, KEEP_SCANNING = "One at a time", "Keep scanning"
+ONE_BY_ONE, KEEP_SCANNING, TRADE = "One at a time", "Keep scanning", "Trade"
+MODES = [ONE_BY_ONE, KEEP_SCANNING, TRADE]
 LIST_VIEW, RECENT_VIEW, HISTORY_VIEW = "Scan list", "Recently added", "History"
 TABS = ("Scan", "Collection", "Decks")
 
@@ -74,7 +78,7 @@ TABS = ("Scan", "Collection", "Decks")
 _BOOL_SETTINGS = ("advanced", "daily_prices", "pictures_offered", "prices_all_markets", "sounds", "update_check")
 _OLD_SETTINGS = ("close_ai_on_exit", "detect_foil", "use_ai")      # (of older versions: not used any more)
 _TEXT_SETTINGS = ("accent", "camera_name", "camera_source", "camera_url", "price_currency", "price_market",
-                  "prices_updated", "scan_mode", "tidied_for", "export_format", "backup_folder")
+                  "prices_updated", "scan_mode", "tidied_for", "export_format", "backup_folder", "sort_rule")
 # Settings → Advanced → Picture: (smallest, largest) of each
 _PICTURE = {"brightness": (-100, 100), "contrast": (50, 200), "sharpen": (0, 100), "zoom": (1.0, MAX_ZOOM),
             "zoom_x": (0.0, 1.0), "zoom_y": (0.0, 1.0)}
@@ -111,6 +115,9 @@ def clean_settings(data) -> dict:
         elif k == "price_flag":                            # flag price moves of this many % (0: off)
             if _number(v) and 0 <= v <= 1000:
                 out[k] = int(v)
+        elif k == "sort_limit":                            # sorting helper: the price that splits the piles
+            if _number(v) and 0 <= v < 1e6:
+                out[k] = float(v)
         elif k == "camera":
             if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 64:
                 out[k] = v
@@ -133,7 +140,7 @@ def clean_settings(data) -> dict:
     return out
 
 
-class App:
+class App(ScanHelpers):
     def __init__(self, root: ctk.CTk, data_dir: Path, camera_index: int | None = None):
         self.root = root
         T.init_fonts()
@@ -168,7 +175,12 @@ class App:
         self._picture_changed()           # Settings → Advanced → Picture
         T.set_accent(self.settings.get("accent", T.DEFAULT_ACCENT))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
-        self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
+        self._list = ScanList(Path(data_dir) / "scan_list.json")
+        self.trade = Trade(Path(data_dir))
+        self.trading = False                       # Trade mode: cards are scanned into one side of the trade
+        self.trade_side = tk.StringVar(value=MINE)
+        self._early: dict | None = None            # the card being shown while its set is worked out
+        self._add_when_ready = False               # Enter was pressed for it meanwhile
         self.history = ScanHistory(Path(data_dir) / "scan_history")
         self._scan_photo = None
         self.current_entry: int | None = None     # scan list entry shown in the card view
@@ -277,6 +289,8 @@ class App:
         self.update_button.btn.pack(side="left", padx=(0, 10))   # (left: never squeezed by the header)
         self.settings_btn = T.button(header, "⚙", self.open_settings, height=32, width=36)
         self.settings_btn.pack(side="left", padx=(0, 10))
+        self.alert_btn = T.button(header, "", lambda: AlertsWindow(self), height=32, width=60)   # (only when needed)
+        self.show_alert_button()
         if self.settings.get("update_check", True):
             self.root.after(4000, lambda: self.updates.check(quiet=True))
         self.root.after(8000, self.daily_prices)
@@ -356,6 +370,7 @@ class App:
         self._save_settings()
         self._show_currency_menu()
         code = self.prices.code
+        self._show_helpers()                          # (the sorting price is in the currency shown)
         self.recent.tree.heading("price", text=code)
         self.list_table.tree.heading("price", text=code)
         for name in ("Collection", "Decks"):
@@ -530,15 +545,15 @@ class App:
         T.section(cond, "Condition").pack(side="left", padx=(0, 12))
         self.condition = tk.StringVar(value="NM")
         T.segmented(cond, CONDITIONS, self.condition).pack(side="left", fill="x", expand=True)
+        self._build_helpers(inner).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         pic = ctk.CTkFrame(inner, fg_color=T.SURFACE, corner_radius=T.RADIUS)
-        pic.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(16, 0))
-        self.index_btn = T.button(pic, "Download", self.toggle_index_build, primary=True, width=96, height=32)
-        self.index_btn.pack(side="right", padx=10, pady=10)
+        pic.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        self.index_btn = T.button(pic, "Download", self.toggle_index_build, primary=True, width=90, height=28)
+        self.index_btn.pack(side="right", padx=8, pady=6)
         self.index_label = ctk.CTkLabel(pic, text="", font=T.F(12), text_color=T.TEXT, anchor="w",
                                         justify="left", wraplength=380)
-        self.index_label.pack(side="left", fill="x", expand=True, padx=(12, 0), pady=8)
+        self.index_label.pack(side="left", fill="x", expand=True, padx=(12, 0), pady=6)
         self._show_index_state()
-
 
         # Result
         card = self._result_panel = T.panel(page, width=300)
@@ -578,12 +593,12 @@ class App:
         self.binder_menu.pack(side="left", fill="x", expand=True)
         mrow = ctk.CTkFrame(rb, fg_color="transparent")
         mrow.pack(fill="x", pady=(10, 0))
-        T.section(mrow, "Mode").pack(side="left", padx=(2, 10))
         saved = self.settings.get("scan_mode")
-        self.scan_mode = tk.StringVar(value=saved if saved in (ONE_BY_ONE, KEEP_SCANNING) else ONE_BY_ONE)
-        T.segmented(mrow, [ONE_BY_ONE, KEEP_SCANNING], self.scan_mode, command=self._mode_changed,
+        self.scan_mode = tk.StringVar(value=saved if saved in MODES else ONE_BY_ONE)
+        T.segmented(mrow, MODES, self.scan_mode, command=self._mode_changed,
                     height=32).pack(side="left", fill="x", expand=True)
-        stats = ctk.CTkFrame(rb, fg_color="transparent")
+        self._mode_row = mrow
+        stats = self._binder_stats = ctk.CTkFrame(rb, fg_color="transparent")
         stats.pack(fill="x", pady=(14, 0))
         self.recent_tiles = T.stat_row(stats, [("total", "Cards in binder", T.TEXT), ("value", "Value", T.OK)])
 
@@ -599,6 +614,7 @@ class App:
 
         # scan list: cards waiting to be checked and added
         self.list_frame = ctk.CTkFrame(holder, fg_color="transparent")
+        self._build_trade_bar(self.list_frame)
         self.list_table = T.Table(self.list_frame, [
             ("flag", "", 26, "center", False), ("qty", "Qty", 40, "center", False),
             ("name", "Name", 140, "w", True), ("set", "Set", 46, "center", False),
@@ -607,16 +623,17 @@ class App:
         self.list_table.on_select(self._list_selected)
         self.list_table.tree.bind("<Delete>", lambda e: self._list_remove())
         self.list_table.tree.bind("<BackSpace>", lambda e: self._list_remove())
-        la = ctk.CTkFrame(self.list_frame, fg_color="transparent")
+        row = T.WrapRow(self.list_frame)
+        la = row.left
         T.button(la, "−", lambda: self._list_bump(-1), width=36).pack(side="left")
         T.button(la, "+", lambda: self._list_bump(1), width=36).pack(side="left", padx=5)
         T.button(la, "✦ Foil", self._list_foil, width=62).pack(side="left")
         T.button(la, "Fix…", self._list_fix, width=50).pack(side="left", padx=5)
-        T.button(la, "Remove", self._list_remove, danger=True, width=70).pack(side="left")
-        T.button(la, "Clear", self._list_clear, width=56).pack(side="right")
+        T.button(row.right, "Remove", self._list_remove, danger=True, width=70).pack(side="left", padx=(0, 5))
+        T.button(row.right, "Clear", self._list_clear, width=56).pack(side="right")
         self.add_all_btn = T.button(self.list_frame, "Add all", self.add_all, primary=True, height=40)
         self.add_all_btn.pack(side="bottom", fill="x", pady=(8, 0), before=self.list_table)   # (always in view)
-        la.pack(side="bottom", fill="x", pady=(10, 0), before=self.add_all_btn)
+        row.pack(side="bottom", fill="x", pady=(10, 0), before=self.add_all_btn)
 
         # recently added to the collection
         self.recent_frame = ctk.CTkFrame(holder, fg_color="transparent")
@@ -645,7 +662,7 @@ class App:
         self.history_how = ctk.CTkLabel(hrow, text="Pick a scan to see the photo and the card again.",
                                         font=T.F(11), text_color=T.MUTED, justify="left", anchor="w", wraplength=170)
         self.history_how.pack(side="left", fill="x", expand=True, padx=10)
-        self.view.set(LIST_VIEW if self.scan_mode.get() == KEEP_SCANNING or len(self.scan_list) else RECENT_VIEW)
+        self.view.set(LIST_VIEW if self._keep_scanning() or len(self.scan_list) else RECENT_VIEW)
         self._show_view()
         self._mode_changed(self.scan_mode.get(), startup=True)
         return page
@@ -724,53 +741,62 @@ class App:
         self._show_sets(self.current_card)
 
     def _mode_changed(self, mode: str, startup: bool = False) -> None:
-        keep = mode == KEEP_SCANNING
+        keep = mode in (KEEP_SCANNING, TRADE)
+        if self.trading != (mode == TRADE):
+            self.trading = mode == TRADE
+            if not startup:
+                self._forget_list_card()
+        if self.trading:
+            self.trade_bar.pack(fill="x", before=self.list_table)
+            self._binder_stats.pack_forget()          # (room for both sides' totals)
+        else:
+            self._binder_stats.pack(fill="x", pady=(14, 0), after=self._mode_row)
+            self.trade_bar.pack_forget()
         if keep:
             self.auto_scan.set(True)
         self.auto_scan_sw.configure(state="disabled" if keep else "normal")
         self.auto_add_sw.configure(state="disabled" if keep else "normal")
-        self.add_btn.configure(text="Add to scan list" if keep else "Add to collection")
+        self.add_btn.configure(text="Add to trade" if self.trading else "Add to scan list" if keep else "Add to collection")
         if keep:
             self.view.set(LIST_VIEW)
             self._show_view()
         if not startup:
             self.settings["scan_mode"] = mode
             self._save_settings()
-            self.set_status("Keep scanning: swap cards under the camera one after another. Each card goes into "
+            self.refresh_list([])
+            self.set_status("Trade: scan the cards you give, switch to Their cards, and scan what you get."
+                            if self.trading else "Keep scanning: swap cards under the camera one after another. Each card goes into "
                             "the scan list; check it, then press Add all." if keep else
                             "One at a time: press Enter (or Add to collection) for each card.", "info")
         elif len(self.scan_list):
             self.root.after(1200, lambda: self.set_status(
+                "The trade from last time is still here." if self.trading else
                 f"{self.scan_list.copies} scanned cards from last time are waiting in the scan list.", "info"))
 
     def _keep_scanning(self) -> bool:
-        return self.scan_mode.get() == KEEP_SCANNING
+        return self.scan_mode.get() in (KEEP_SCANNING, TRADE)
 
     def refresh_list(self, select: list[int] | None = None) -> None:
         keep = select if select is not None else [int(i) for i in self.list_table.selected_all()]
         self.list_table.clear()
         for e in reversed(self.scan_list.entries):        # newest first
-            normal, foil = self.prices.card_prices(e.card)
-            price = (foil or normal) if e.foil else normal
             self.list_table.add(e.id, ("⚠" if e.unsure else "", e.quantity, e.name.split(" // ")[0],
                                        (e.card.get("set") or "").upper(), "✦" if e.foil else "",
-                                       self.prices.number(price)), tags=("warn",) if e.unsure else ())
+                                       self.prices.number(self._entry_price(e))), tags=("warn",) if e.unsure else ())
         self.list_table.reselect(keep)
         n, unsure = self.scan_list.copies, sum(e.quantity for e in self.scan_list.entries if e.unsure)
         self.list_count.configure(text=(f"{n} card{'s' if n != 1 else ''}" + (f" · ⚠ {unsure} to check" if unsure else ""))
                                   if n else "empty")
-        total = sum(e.quantity * (self.prices.row_price({"foil": e.foil, **self._entry_prices(e)}) or 0)
-                    for e in self.scan_list.entries)
+        if self.trading:
+            self._show_trade()
+            return
+        total = sum(e.quantity * (self._entry_price(e) or 0) for e in self.scan_list.entries)
         self.add_all_btn.configure(
             text=f"Add all {n} to {self.target_binder.get()}  ·  {self.prices.money(total)}" if n else "Add all",
             state="normal" if n else "disabled")
 
-    def _entry_prices(self, e) -> dict:
-        """A scan list entry's prices in the shape of a collection row."""
-        p = e.card.get("prices") or {}
-        num = lambda k: float(p[k]) if p.get(k) else None
-        return {"price_usd": num("usd"), "price_usd_foil": num("usd_foil"), "price_eur": num("eur"),
-                "price_eur_foil": num("eur_foil"), "price_tix": num("tix")}
+    def _list_name(self) -> str:
+        return self.trade_side.get() if self.trading else "In the scan list"
 
     def _list_ids(self) -> list[int]:
         return [int(i) for i in self.list_table.selected_all()]
@@ -782,7 +808,7 @@ class App:
         e = self.scan_list.get(ids[0])
         if not e:
             return
-        note = f"In the scan list: {e.quantity}×" + (" foil" if e.foil else "") + f", {e.condition}."
+        note = f"{self._list_name()}: {e.quantity}×" + (" foil" if e.foil else "") + f", {e.condition}."
         if e.unsure:
             note += "\n⚠ The scanner wasn't sure. Check the card and printing; use Fix… or Other printing if wrong."
         self.current_card, self.current_reading = e.card, None
@@ -810,13 +836,15 @@ class App:
         for i in ids:
             self.scan_list.remove(i)
         self._after_list_edit([])
-        self.set_status(f"Removed {len(ids)} from the scan list.", "info")
+        self.set_status(f"Removed {len(ids)} from the {'trade' if self.trading else 'scan list'}.", "info")
 
     def _list_clear(self) -> None:
         if not len(self.scan_list):
             return
-        if messagebox.askyesno("Clear scan list", f"Remove all {self.scan_list.copies} cards from the scan list?\n\n"
-                               "They haven't been added to your collection.", parent=self.root):
+        if messagebox.askyesno(
+                "Clear", f"Remove all {self.scan_list.copies} cards from "
+                f"{self.trade_side.get().lower() if self.trading else 'the scan list'}?\n\n"
+                "Your collection doesn't change.", parent=self.root):
             self.scan_list.clear()
             self._after_list_edit([])
 
@@ -843,7 +871,7 @@ class App:
         if self.current_entry is not None and not self.scan_list.get(self.current_entry):
             self.current_entry = None
             self.current_card = None
-            self.card_view.clear("Removed from the scan list")
+            self.card_view.clear("Removed from the list")
             self._show_owned(None)
             self._show_sets(None)
         self.refresh_list(select)
@@ -851,6 +879,9 @@ class App:
             self._list_selected()
 
     def add_all(self) -> None:
+        if self.trading:
+            self.finish_trade()
+            return
         if not len(self.scan_list):
             return
         unsure = sum(e.quantity for e in self.scan_list.entries if e.unsure)
@@ -865,7 +896,7 @@ class App:
         self.data_changed()
 
     def _to_list(self, card: dict, reading: CardReading | None, swap: bool = False) -> None:
-        """Keep scanning: put a recognised card in the scan list."""
+        """Keep scanning or Trade: put a recognised card in the list."""
         foil = self.foil.get() or bool(reading and reading.foil)
         key = (card.get("id"), foil)
         if swap and key == self._last_listed:
@@ -881,7 +912,9 @@ class App:
         self.refresh_list([e.id])
         self.current_entry = e.id
         self._list_selected()
-        msg = f"{card['name']}{' (foil)' if foil else ''} → scan list ({self.scan_list.copies} cards)."
+        n = self.scan_list.copies
+        msg = (f"{card['name']}{' (foil)' if foil else ''} → {self.trade_side.get().lower() if self.trading else 'scan list'} "
+               f"({n} card{'' if n == 1 else 's'}).")
         if e.unsure:
             self.set_status("⚠ " + msg + " Not sure about this one: check it in the list.", "busy")
             self.sounds.play("check")
@@ -1390,6 +1423,11 @@ class App:
         if self.busy and time.monotonic() - self._scan_started > SCAN_TIMEOUT:
             self._scan_id += 1                 # its answer, if it ever comes, is ignored
             self.busy = False
+            if self._early:                    # the card is known, only its set isn't: go on with that
+                self.results.put(("card", (self._early, CardReading(
+                    self._early["name"], confidence="medium", notes="Couldn't work out the set: check it "
+                    "(Other printing)"), None)))
+                return
             self.set_status("Reading the card took far too long, so it was stopped. "
                             "Press Scan now to try again.", "error")
         if self._window_hidden():      # minimized: nothing is scanned (and it starts afresh after)
@@ -1492,7 +1530,7 @@ class App:
         if int(self._result_panel.cget("width")) != middle:
             self._result_panel.configure(width=middle)
         by_width = w - 48 - 20 - middle - 340 - 48        # margins, result panel, binder panel, padding
-        by_height = (h - 64 - 24 - 130 - 14 - 240) * 16 / 9   # header, margins, status, controls
+        by_height = (h - 64 - 24 - 130 - 14 - 282) * 16 / 9   # header, margins, status, controls
         pw = int(max(MIN_PREVIEW_W, min(PREVIEW_W, by_width, by_height)))
         preview = (pw, int(pw * 9 / 16))
         if preview != self._preview:
@@ -1821,6 +1859,7 @@ class App:
         thumb.thumbnail((30, 42))
         self._set_image(self.crop_label, "crop", T.rounded(thumb, 4, bg=T.SURFACE))
         self._scan_id += 1
+        self._early, self._add_when_ready = None, False
         self._scan_started = time.monotonic()
         self._scan_photo = img                           # (kept with the result in the scan history)
         try:
@@ -1864,7 +1903,10 @@ class App:
         if skip_same is not None:
             post("reading", None)
         try:
-            result = self.recognizer.finish(img, match) if match is not None else self.recognizer.identify(img)
+            def early(card):
+                post("early", card)
+            result = self.recognizer.finish(img, match, early) if match is not None else \
+                self.recognizer.identify(img, early)
             post("card", (result.card, result.reading, points))   # (its picture loads in the background)
         except NotRecognised as e:
             post("error", (str(e), points))
@@ -1893,6 +1935,9 @@ class App:
                 if kind == "reading":              # it's a new card after all: it's being read
                     self.set_status("Reading card…", "busy")
                     continue
+                if kind == "early":                # it's this card; which set is still being worked out
+                    self._show_early(payload)
+                    continue
                 self.busy = False
                 if kind == "same":                 # the card just read is back: not read again
                     self._restarted = 0.0
@@ -1903,6 +1948,9 @@ class App:
                     continue
                 if kind == "error":
                     message, points = payload
+                    if self._early:
+                        self._early = None
+                        self.card_view.clear()
                     self._last_scan = {"ok": False, "points": points, "message": message}
                     self._fails_in_place += 1
                     self._restarted = 0.0
@@ -1918,7 +1966,10 @@ class App:
                     self._fails_in_place = 0
                     self._restarted = 0.0
                     swap, self._swap_scan = self._swap_scan, False
+                    self._early, wanted = None, self._add_when_ready
+                    self._add_when_ready = False
                     self._note_scan(card, reading)
+                    self._show_pile(card, reading.foil or (self.foil.get() and not self._foil_by_scan))
                     if self._keep_scanning():
                         self._to_list(card, reading, swap)
                         continue
@@ -1927,16 +1978,29 @@ class App:
                         self.foil.set(True)
                         self._foil_by_scan = True
                     elif not reading.foil and self._foil_by_scan:     # (the last card's, not this one's)
-                        self.foil.set(False)
-                        self._foil_by_scan = False
-                    if self.auto_add.get() and reading.confidence == "high":
+                        self._reset_foil()
+                    if (wanted or self.auto_add.get()) and reading.confidence == "high":
                         self.add_current()
                     else:
+                        if wanted:             # (Enter was pressed before this was known)
+                            self.set_status(f"Not added yet: it's {card['name']}, but the set isn't certain. Check it, "
+                                            "then press Enter.", "busy")
                         self.sounds.play("found" if reading.confidence == "high" else "check")
         except queue.Empty:
             pass
 
     # ------------------------------------------------------------ result
+    def _show_early(self, card: dict) -> None:
+        """Recognised: shown at once, while the set (and with it the price) is still worked out."""
+        self._early = card
+        self.current_card = self.current_entry = self.current_reading = None
+        self.card_view.show({k: v for k, v in card.items() if k not in ("set", "set_name", "rarity", "prices")},
+                            "Working out which set it's from…")
+        self._show_owned(None)
+        self._show_sets(None)
+        self._show_pile(card, final=False)
+        self.set_status(f"Found {card['name']}. Working out which set…", "busy")
+
     def show_card(self, card: dict, reading: CardReading | None = None) -> None:
         self.current_entry = None
         self.current_card = card
@@ -1950,11 +2014,21 @@ class App:
         self.set_status(f"Found {card['name']} ({card.get('set', '').upper()}). "
                         "Press Enter to add, or swap in the next card.", "ok")
 
+    def _reset_foil(self) -> None:
+        """For the next card: not foil, unless the whole batch is."""
+        self.foil.set(self.batch_foil)
+        self._foil_by_scan = False
+
     def add_current(self) -> None:
+        if self._early and not self.current_card:
+            self._add_when_ready = True              # (its set is known in a moment: added then)
+            self.set_status(f"{self._early['name']} is added as soon as its set is known…", "busy")
+            return
         if not self.current_card:
             return
         if self.current_entry is not None:
-            self.set_status("This card is already in the scan list. Press Add all when you're done.", "info")
+            self.set_status("This card is already in the list. Press "
+                            f"{'Finish trade' if self.trading else 'Add all'} when you're done.", "info")
             return
         if self._keep_scanning():
             self._to_list(self.current_card, self.current_reading)
@@ -1964,8 +2038,7 @@ class App:
         self.set_status(f"Added {self.current_card['name']}{' (foil)' if self.foil.get() else ''} "
                         f"to {self.target_binder.get()}. Next card!", "ok")
         self.sounds.play("added")
-        self.foil.set(False)
-        self._foil_by_scan = False
+        self._reset_foil()
         self.current_card = None
         self.data_changed()
 
@@ -2024,6 +2097,9 @@ class App:
         """The printing picked for the card showing (Other printing, or a set button). card, entry:
         what was showing when it was asked for: by now, that can be the next card scanned."""
         self.remember_printing(p)
+        if self.pile and (card is None or (self.card_view.card or {}).get("id") == card.get("id")):
+            e = self.scan_list.get(self.current_entry) if self.current_entry is not None else None
+            self._show_pile(p, e.foil if e else self.foil.get())
         if card is not None and (entry != self.current_entry
                                  or (self.card_view.card or {}).get("id") != card.get("id")):
             e = self.scan_list.get(entry) if entry is not None else None
@@ -2217,14 +2293,43 @@ class App:
             self.daily_prices()
 
     def daily_prices(self) -> None:
-        """Once a day, refresh every card's price in the background, so the price history grows."""
-        if not self.settings.get("daily_prices", True):
-            return
+        """Once a day, refresh every card's price in the background, so the price history grows
+        and the price alerts are checked."""
         today = date.today().isoformat()
-        if self.settings.get("prices_updated") == today or not self.collection.totals()[1]:
+        if self.settings.get("prices_updated") == today:
+            return
+        if not self.settings.get("daily_prices", True) or not self.collection.totals()[1]:
+            if self.collection.alerts():          # only the watched cards, then
+                self._check_alerts()
             return
         self.collection.forget_old_history()
         self.pages["Collection"].update_prices(quiet=True)
+
+    def _check_alerts(self) -> None:
+        def work():
+            try:
+                fired = alerts.check(self.collection, self.scryfall)
+            except Exception:                     # (offline: checked again at the next start)
+                return
+            self._post_ui(lambda: self.alerts_fired(fired))
+        threading.Thread(target=work, name="alerts", daemon=True).start()
+
+    def alerts_fired(self, fired: list) -> None:
+        """Price alerts went off: a button at the top until you've looked."""
+        self.show_alert_button()
+        if fired:
+            a = fired[0]
+            more = f" (and {len(fired) - 1} more)" if len(fired) > 1 else ""
+            self.set_status(f"Price alert: {a.name} is now {Prices.format(a.price, a.currency)}{more}.", "ok")
+            self.sounds.play("found")
+
+    def show_alert_button(self) -> None:
+        n = sum(a.hit and not a.seen for a in self.collection.alerts())
+        if n:
+            self.alert_btn.configure(text=f"{n} price alert{'s' if n > 1 else ''}", text_color=T.OK)
+            self.alert_btn.pack(side="left", padx=(0, 10), after=self.settings_btn)
+        else:
+            self.alert_btn.pack_forget()
 
     def set_sounds(self, on: bool) -> None:
         self.sounds.enabled = bool(on)

@@ -11,11 +11,12 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from . import csv_export, csv_import
+from . import alerts, csv_export, csv_import
 from . import theme as T
 from .cardview import CardView
 from .price_chart import PriceChart
 from .collection import CONDITIONS, MAIN_BINDER, row_to_card
+from .collection_windows import AlertsWindow, SetsWindow, new_alert
 from .tags import ALL_TAGS
 
 ALL = "All binders"
@@ -131,6 +132,8 @@ class CollectionTab(ctk.CTkFrame):
         T.button(right, "Import CSV", self.import_csv, width=100).pack(side="right", padx=(0, 6))
         T.button(right, "Update prices", self.update_prices, width=120).pack(side="right", padx=6)
         T.button(right, "Re-check tags", self.retag, width=110).pack(side="right")
+        T.button(right, "Alerts", lambda: AlertsWindow(self.app), width=62).pack(side="right", padx=6)
+        T.button(right, "Sets", lambda: SetsWindow(self.app), width=52).pack(side="right")
 
         sbody = ctk.CTkFrame(side, fg_color="transparent")
         sbody.pack(fill="both", expand=True, padx=18, pady=18)
@@ -416,6 +419,9 @@ class CollectionTab(ctk.CTkFrame):
             cond.add_command(label=c, command=lambda c=c: self.set_condition(c))
         m.add_cascade(label="Condition", menu=cond)
         m.add_command(label="Change quantity…", command=self.change_quantity)
+        if len(rows) == 1:
+            m.add_command(label="Price alert…", command=lambda: new_alert(self.app, row_to_card(rows[0]),
+                                                                          bool(rows[0]["foil"])))
         m.add_separator()
         m.add_command(label="Remove…", command=self.remove)
         try:
@@ -568,12 +574,13 @@ class CollectionTab(ctk.CTkFrame):
             return
         self._updating_prices = True
 
-        def finished(n):
+        def finished(n, fired):
             self._updating_prices = False
             self.app.settings["prices_updated"] = date.today().isoformat()
             self.app._save_settings()
             self.app.data_changed(retag=False)
             self.app.set_status(f"Updated {n} prices." + self.moves_note(), "ok")
+            self.app.alerts_fired(fired)
 
         def failed(msg):
             self._updating_prices = False
@@ -586,7 +593,11 @@ class CollectionTab(ctk.CTkFrame):
             try:
                 n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: T.from_thread(
                     lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
-                T.from_thread(lambda: finished(n))
+                try:
+                    fired = alerts.check(self.col, self.app.scryfall)
+                except Exception:                 # (the prices are in; the alerts wait for next time)
+                    fired = []
+                T.from_thread(lambda: finished(n, fired))
             except Exception as e:
                 T.from_thread(lambda msg=str(e): failed(msg))
         threading.Thread(target=work, daemon=True).start()

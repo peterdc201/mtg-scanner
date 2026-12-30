@@ -422,6 +422,7 @@ class CollectionTab(ctk.CTkFrame):
         if len(rows) == 1:
             m.add_command(label="Price alert…", command=lambda: new_alert(self.app, row_to_card(rows[0]),
                                                                           bool(rows[0]["foil"])))
+        m.add_command(label="Add to a list…", command=lambda: self._to_list(rows))
         m.add_separator()
         m.add_command(label="Remove…", command=self.remove)
         try:
@@ -429,6 +430,13 @@ class CollectionTab(ctk.CTkFrame):
         finally:
             m.grab_release()
         return "break"
+
+    def _to_list(self, rows) -> None:
+        i = self.app.pick_list()
+        if i is not None:
+            self.app.lists.add(i, [(row_to_card(r), 1, bool(r["foil"])) for r in rows])
+            self.app.data_changed()
+            self._flash(f"{self._what(rows)} added to the list")
 
     # drag and drop onto the binder drop-down ------------------------------------
     def _drag_start(self, event):

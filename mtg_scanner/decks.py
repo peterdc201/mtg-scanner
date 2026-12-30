@@ -365,6 +365,13 @@ def _front(name: str) -> str:
 
 def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[int, list[str]]:
     """Add a pasted decklist to a deck. Returns (cards added, names not found)."""
+    cards, missing = look_up_decklist(scryfall, text)
+    decks.add_cards(deck_id, cards)
+    return sum(qty for _, qty, _ in cards), missing
+
+
+def look_up_decklist(scryfall, text: str) -> tuple[list[tuple[dict, int, str]], list[str]]:
+    """The cards of a pasted list: [(Scryfall card, quantity, board)], and the names not found."""
     entries = parse_decklist(text)
     idents = []
     for e in entries:
@@ -393,5 +400,4 @@ def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[in
             cards.append((card, e["qty"], e["board"]))
         else:
             missing.append(e["name"])
-    decks.add_cards(deck_id, cards)
-    return sum(qty for _, qty, _ in cards), missing
+    return cards, missing

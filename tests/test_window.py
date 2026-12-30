@@ -119,7 +119,7 @@ def test_resizing_about_and_switching_tabs_breaks_nothing(app, tmp_path):
         w, h = (1100 + (i * 97) % 500, 640 + (i * 53) % 300)
         root.geometry(f"{w}x{h}")
         if i % 7 == 0:
-            app.show_tab(G.TABS[(i // 7) % 3])
+            app.show_tab(G.TABS[(i // 7) % len(G.TABS)])
         if i % 11 == 0:
             minimize(root)
         elif i % 11 == 1:

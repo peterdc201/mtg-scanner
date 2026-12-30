@@ -28,10 +28,13 @@ from .cardview import CardView
 from .collection import CONDITIONS, MAIN_BINDER, Collection
 from .collection_windows import AlertsWindow
 from .decks import Decks
+from .lists import Lists
 from .prices import CURRENCIES, MARKETS, TIX, Prices
 from .scryfall import LANGUAGE_NAMES, WEB_HOSTS, Scryfall, ScryfallError, is_allowed_url, with_english_prices
 from .tab_collection import CollectionTab
 from .tab_decks import DecksTab
+from .tab_lists import ListsTab
+from .tab_search import SearchTab
 from .recognize import CardReading, NotRecognised, Recognizer
 from .history import ScanHistory
 from .scan_helpers import ScanHelpers
@@ -39,7 +42,7 @@ from .scan_list import ScanList
 from .tags import Tagger
 from .settings_window import SettingsWindow
 from .sounds import Sounds
-from .trade import MINE, Trade
+from .trade import MINE, Trades
 from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, adjust, best_of, fingerprint, sharpen, tone_table
 
@@ -72,7 +75,8 @@ SWAP_CHECK_EVERY = 1.5    # ...and compare matching points at least this often (
 ONE_BY_ONE, KEEP_SCANNING, TRADE = "One at a time", "Keep scanning", "Trade"
 MODES = [ONE_BY_ONE, KEEP_SCANNING, TRADE]
 LIST_VIEW, RECENT_VIEW, HISTORY_VIEW = "Scan list", "Recently added", "History"
-TABS = ("Scan", "Collection", "Decks")
+TABS = ("Scan", "Collection", "Decks", "Lists", "Search")
+OTHER_TABS = TABS[1:]
 
 
 _BOOL_SETTINGS = ("advanced", "daily_prices", "pictures_offered", "prices_all_markets", "sounds", "update_check")
@@ -176,7 +180,8 @@ class App(ScanHelpers):
         T.set_accent(self.settings.get("accent", T.DEFAULT_ACCENT))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
         self._list = ScanList(Path(data_dir) / "scan_list.json")
-        self.trade = Trade(Path(data_dir))
+        self.trades = Trades(Path(data_dir))
+        self.lists = Lists(self.collection)
         self.trading = False                       # Trade mode: cards are scanned into one side of the trade
         self.trade_side = tk.StringVar(value=MINE)
         self._early: dict | None = None            # the card being shown while its set is worked out
@@ -240,6 +245,8 @@ class App(ScanHelpers):
         self.pages["Scan"] = self._build_scan_tab()
         self.pages["Collection"] = CollectionTab(root, self)
         self.pages["Decks"] = DecksTab(root, self)
+        self.pages["Lists"] = ListsTab(root, self)
+        self.pages["Search"] = SearchTab(root, self)
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(1, weight=1)
         self.show_tab("Scan")
@@ -259,7 +266,7 @@ class App(ScanHelpers):
         for key in ("z", "Z"):                   # undo, on every tab (not while typing: the text box's own)
             root.bind(f"<{mod}-{key}>", lambda e: None if isinstance(e.widget, (tk.Entry, tk.Text))
                       else self._undo_last())
-        for i, name in enumerate(TABS, start=1):  # Ctrl+1 / 2 / 3: the tabs
+        for i, name in enumerate(TABS, start=1):  # Ctrl+1 to 5: the tabs
             root.bind(f"<{mod}-Key-{i}>", lambda e, n=name: self.show_tab(n))
         for key in ("f", "F"):                   # Ctrl+F: the search box of the tab showing
             root.bind(f"<{mod}-{key}>", lambda e: self._focus_search())
@@ -373,9 +380,9 @@ class App(ScanHelpers):
         self._show_helpers()                          # (the sorting price is in the currency shown)
         self.recent.tree.heading("price", text=code)
         self.list_table.tree.heading("price", text=code)
-        for name in ("Collection", "Decks"):
+        for name in OTHER_TABS:
             self.pages[name].prices_changed()
-        for view in (self.card_view, self.pages["Collection"].preview, self.pages["Decks"].preview):
+        for view in (self.card_view, *(self.pages[n].preview for n in OTHER_TABS)):
             view.refresh_prices()
         self.data_changed(retag=False)
 
@@ -408,10 +415,10 @@ class App(ScanHelpers):
                 page.grid_remove()
 
     def data_changed(self, retag: bool = True) -> None:
-        """Something in the collection or decks changed: refresh what's on screen now, and the other
+        """Something in the collection, decks or lists changed: refresh what's on screen now, and the other
         tabs when they're opened (with thousands of cards that takes too long for every scan)."""
         self.refresh_recent()
-        for name in ("Collection", "Decks"):
+        for name in OTHER_TABS:
             if self.tab.get() == name:
                 self._stale.discard(name)
                 self.pages[name].refresh()
@@ -461,6 +468,24 @@ class App(ScanHelpers):
         if self.tab.get() != "Scan" or isinstance(event.widget, (tk.Entry, tk.Text)):
             return
         fn()
+
+    def ask_new_list(self, parent=None) -> int | None:
+        """Make a list (or find the one with that name). Returns its id."""
+        res = T.form_dialog(parent or self.root, "New list", [
+            {"key": "name", "label": "Name", "placeholder": "e.g. Christmas"}], ok_text="Create")
+        if not res:
+            return None
+        i = self.lists.create(res["name"])
+        self.data_changed(retag=False)
+        return i
+
+    def pick_list(self, parent=None) -> int | None:
+        """Ask which list; a name typed makes a new one."""
+        names = [r["name"] for r in self.lists.all()]
+        res = T.form_dialog(parent or self.root, "Add to a list", [
+            {"key": "list", "label": "List", "kind": "choice", "options": names},
+            {"key": "new", "label": "Or a new list", "placeholder": "its name", "required": False}], ok_text="Add")
+        return self.lists.create(res["new"] or res["list"]) if res else None
 
     def _focus_search(self) -> None:
         page = self.pages.get(self.tab.get())
@@ -1549,11 +1574,15 @@ class App(ScanHelpers):
         coll = self.pages.get("Collection")
         if coll is not None and int(coll.side.cget("width")) != (260 if narrow else 300):
             coll.side.configure(width=260 if narrow else 300)
+        for name in ("Lists", "Search"):
+            if name in self.pages:
+                self.pages[name].set_narrow(narrow)
         if narrow:                            # a narrow window: the tabs say where you are
             self._title.pack_forget()
         elif not self._title.winfo_manager():
             self._title.pack(side="left", after=self._logo)
-        for view in (self.card_view, getattr(self.pages.get("Collection"), "preview", None)):
+        for view in (self.card_view, *(getattr(self.pages.get(n), "preview", None)
+                                       for n in ("Collection", "Lists", "Search"))):
             if view is not None and view.image_size != size:
                 view.set_image_size(size)
 

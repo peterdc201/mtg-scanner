@@ -90,6 +90,42 @@ CREATE TABLE IF NOT EXISTS deck_cards (
 );
 CREATE INDEX IF NOT EXISTS deck_cards_name ON deck_cards (name COLLATE NOCASE);
 
+-- Lists of cards you don't (have to) own: the wishlist and others.
+CREATE TABLE IF NOT EXISTS lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS list_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL REFERENCES lists(id),
+    quantity INTEGER NOT NULL DEFAULT 1,
+    foil INTEGER NOT NULL DEFAULT 0,
+    scryfall_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    set_code TEXT,
+    set_name TEXT,
+    collector_number TEXT,
+    rarity TEXT,
+    lang TEXT,
+    mana_cost TEXT,
+    type_line TEXT,
+    oracle_text TEXT,
+    keywords TEXT,
+    colors TEXT,
+    cmc REAL,
+    price_usd REAL,
+    price_usd_foil REAL,
+    price_eur REAL,
+    price_eur_foil REAL,
+    price_tix REAL,
+    image_url TEXT,
+    back_image_url TEXT,
+    scryfall_url TEXT,
+    added_at TEXT,
+    UNIQUE (list_id, scryfall_id, foil, lang)
+);
+
 -- Scryfall oracle tags ("Ramp", "Removal" ...) by card name, filled in the background.
 CREATE TABLE IF NOT EXISTS card_tags (
     name TEXT NOT NULL COLLATE NOCASE,
@@ -272,7 +308,7 @@ class Collection:
     @locked
     def set_back_image(self, scryfall_id: str, url: str) -> None:
         """Remember a card's back picture ("" = it has none) for rows stored before we kept it."""
-        for table in ("cards", "deck_cards"):
+        for table in ("cards", "deck_cards", "list_cards"):
             self.db.execute(f"UPDATE {table} SET back_image_url=? "  # nosec B608 - fixed table names
                             "WHERE scryfall_id=? AND back_image_url IS NULL", (url, scryfall_id))
         self.db.commit()
@@ -524,7 +560,8 @@ class Collection:
     @locked
     def untagged_names(self) -> list[str]:
         return [r[0] for r in self.db.execute(
-            """SELECT DISTINCT name FROM (SELECT name FROM cards UNION SELECT name FROM deck_cards)
+            """SELECT DISTINCT name FROM (SELECT name FROM cards UNION SELECT name FROM deck_cards
+                                     UNION SELECT name FROM list_cards)
                WHERE name NOT IN (SELECT name FROM tagged_names) ORDER BY name""").fetchall()]
 
     @locked
@@ -579,11 +616,11 @@ class Collection:
         return sum(min(r["used"], r["owned"]) for r in rows)
 
     def update_prices(self, scryfall, progress=None) -> int:
-        """Refresh prices for every card (collection and decks) from Scryfall."""
+        """Refresh prices for every card (collection, decks and lists) from Scryfall."""
         with self.lock:
             ids = [r[0] for r in self.db.execute(
                 "SELECT scryfall_id FROM cards UNION SELECT scryfall_id FROM deck_cards "
-                "WHERE scryfall_id IS NOT NULL").fetchall()]
+                "WHERE scryfall_id IS NOT NULL UNION SELECT scryfall_id FROM list_cards").fetchall()]
         n = 0
         for i in range(0, len(ids), 75):  # 75 cards per request
             found, _ = scryfall.collection([{"id": x} for x in ids[i:i + 75]], patient=True)
@@ -591,8 +628,10 @@ class Collection:
                 for card in found:
                     usd, foil, eur = _price(card, "usd"), _price(card, "usd_foil"), _price(card, "eur")
                     eur_foil, tix = _price(card, "eur_foil"), _price(card, "tix")
-                    self.db.execute("UPDATE cards SET price_usd=?, price_usd_foil=?, price_eur=?, price_eur_foil=?, "
-                                    "price_tix=? WHERE scryfall_id=?", (usd, foil, eur, eur_foil, tix, card["id"]))
+                    for table in ("cards", "list_cards"):
+                        self.db.execute(f"UPDATE {table} SET price_usd=?, price_usd_foil=?, "  # nosec B608 - fixed names
+                                        "price_eur=?, price_eur_foil=?, price_tix=? WHERE scryfall_id=?",
+                                        (usd, foil, eur, eur_foil, tix, card["id"]))
                     self.db.execute("UPDATE deck_cards SET price_usd=?, price_eur=?, price_tix=? WHERE scryfall_id=?",
                                     (usd, eur, tix, card["id"]))
                     self._remember_prices(card)

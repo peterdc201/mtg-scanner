@@ -14,7 +14,9 @@ from . import theme as T
 from .cardview import CardView
 from .collection import row_to_card
 from .decks import BOARD_LABEL, FORMATS, Decks, import_decklist, looks_like_decklist, moxfield_deck_url, parse_decklist
-from .deck_windows import DeckCheck, TestHand, curve_window
+from .deck_windows import DeckCheck, curve_window
+from .land_window import LandHelper
+from .playtest_window import PlayTest
 from .tags import ALL_TAGS, TAGS
 
 STATUS = {  # status -> (label, table tag)
@@ -80,9 +82,10 @@ class DecksTab(ctk.CTkFrame):
         wide = T.WrapRow(body)
         wide.pack(fill="x", pady=(10, 0))
         opts = wide.left
-        T.button(wide.right, "Test hand", lambda: self.open_window(TestHand), width=86).pack(side="right")
-        T.button(wide.right, "Mana curve", lambda: self.open_window(curve_window), width=96).pack(side="right", padx=6)
-        T.button(wide.right, "Check deck", lambda: self.open_window(DeckCheck), width=96).pack(side="right")
+        T.button(wide.right, "Playtest", lambda: self.open_window(PlayTest), width=78).pack(side="right")
+        T.button(wide.right, "Lands", lambda: self.open_window(LandHelper), width=62).pack(side="right", padx=6)
+        T.button(wide.right, "Mana curve", lambda: self.open_window(curve_window), width=96).pack(side="right")
+        T.button(wide.right, "Check deck", lambda: self.open_window(DeckCheck), width=96).pack(side="right", padx=(0, 6))
         self.fmt = tk.StringVar(value="Commander")
         T.option_menu(opts, FORMATS, self.fmt, command=self.set_format, width=130).pack(side="left")
         self.built = tk.BooleanVar(value=True)
@@ -458,7 +461,7 @@ class DecksTab(ctk.CTkFrame):
             self.app.set_status(f"Saved {path}", "ok")
 
     def open_window(self, kind):
-        """The deck check, the mana curve or a test hand for this deck."""
+        """The deck check, the mana curve, the land helper or a playtest of this deck."""
         deck = self.decks.get(self.deck_id) if self.deck_id else None
         if not deck:
             return None
@@ -489,6 +492,16 @@ class DecksTab(ctk.CTkFrame):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(box.get("1.0", "end"))
 
+        def to_list(box, win):
+            i = self.app.pick_list(win)
+            if i is not None:
+                cards = [(row_to_card(l.row), l.missing, False) for l in self._lines.values()
+                         if l.missing and l.row.get("scryfall_id")]
+                self.app.lists.add(i, cards)
+                self.app.data_changed()
+                win.destroy()
+                messagebox.showinfo("Missing cards", "They're on the list now: see the Lists tab.")
+
         def shop(url, where):
             def go(box, win):
                 copy(box, win)
@@ -500,7 +513,7 @@ class DecksTab(ctk.CTkFrame):
                       hint=f"About {self.app.prices.money(total)} at {self.app.prices.market.label.split(' (')[0]} "
                            "prices. Cardmarket: make a Wants list, press Add decklist and paste. "
                            "TCGplayer: paste into Mass Entry.",
-                      buttons=[("Save…", save, False),
+                      buttons=[("Save…", save, False), ("To a list…", to_list, False),
                                ("Cardmarket wants", shop(CARDMARKET_WANTS, "on Cardmarket, open or make a Wants "
                                                          "list, press Add decklist and paste."), False),
                                ("TCGplayer", shop(TCGPLAYER_MASS_ENTRY, "paste them into TCGplayer's Mass Entry "

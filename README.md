@@ -4,7 +4,7 @@
 
 Scan Magic: The Gathering cards with a webcam. Each card is recognised by its picture, **on your own PC**, Scryfall supplies the image, rules text and prices, and the cards go into a local collection you can search, sort and export.
 
-**Privacy:** card photos never leave your computer. What goes over the internet is which card it is, when the app looks it up on Scryfall, and a deck's card names if you press *Check combos* (see *Decks*).
+**Privacy:** card photos never leave your computer. What goes over the internet is which card it is, when the app looks it up on Scryfall, what you type into the *Search* tab, and a deck's card names if you press *Check combos* (see *Decks*).
 
 ## How it works
 
@@ -99,7 +99,7 @@ Click **⚙** at the top (next to the tabs):
 - **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
 - **Backups:** see *Your data is safe* below.
 - **Colour cards whose price moved more than …:** *Off*, 10 %, 20 %, 30 %, 50 % or 100 % in a week (see *Collection*).
-- **Keyboard shortcuts…:** every key the app knows: **Space** scan, **Enter** add, **Ctrl+Z** undo, **Ctrl+1/2/3** the tabs, **Ctrl+F** search, **Delete** remove, and more.
+- **Keyboard shortcuts…:** every key the app knows: **Space** scan, **Enter** add, **Ctrl+Z** undo, **Ctrl+1 to 5** the tabs, **Ctrl+F** search, **Delete** remove, and more.
 - **Show advanced settings:** off by default. Tick it to get controls for cheaper webcams, picture upscaling and zoom (see below). Untick it and everything goes back to how the app normally works; your choices are kept for next time.
 
 #### Advanced settings (for cheaper webcams)
@@ -145,7 +145,7 @@ On Linux without a screen, run `xvfb-run -a python -m pytest`. Tests that need W
 
 ## Using it
 
-The app has three tabs: **Scan**, **Collection** and **Decks**.
+The app has five tabs: **Scan**, **Collection**, **Decks**, **Lists** and **Search**.
 
 ### Scan
 | Action | How |
@@ -203,6 +203,8 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
 #### Trade mode
 Pick **Trade** (next to *Keep scanning*) to see whether a trade is fair. Scan the cards you give, switch to **Their cards**, and scan what you get. Both totals and the difference are shown, in the market and currency chosen at the top. The list works as in *Keep scanning* (amounts, foil, *Fix…*, *Other printing*). **Finish trade…** takes your cards out of the collection and puts theirs in the chosen binder; Undo takes the whole trade back. To only compare, press **Clear** on each side instead.
 
+Several trades can be open at once: the menu above the two sides switches between them, starts a new one (**+ New trade…**), and renames or deletes the one showing. They're kept until you finish or delete them, also when the app is closed.
+
 ### Collection
 - **Sets:** how much of each set you own (*3 / 269*). Pick a set to see the cards you're missing, their prices and what they cost together; **Copy list** copies them for a shop. Only the cards in the set's own numbering count; showcase, extended-art and other special versions are listed as *extras*, and shown with **Special versions too**.
 - **Alerts:** right-click a card and choose **Price alert…** to be told when it goes above or below a price. Cards you don't own can be added by name in the **Alerts** window. Prices are checked once a day, when the app is open; when an alert goes off, a button appears at the top.
@@ -240,9 +242,24 @@ Pick **Trade** (next to *Keep scanning*) to see whether a trade is fair. Scan th
 - **Check deck:** is the deck allowed in its format? It lists banned cards, too many copies, a wrong deck size, and for Commander a missing or wrong commander and cards outside its colours. The facts come from Scryfall and are kept for a week. *Casual* decks only get the size checked.
 - **Commander bracket** (in *Check deck*): which bracket (1 to 5) the deck is in and why, by [Wizards' rules of December 2026](https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026): Game Changers, permanent fast mana, mass land denial, extra turns and combos. **Check combos** sends the deck's card names, and nothing else, to [Commander Spellbook](https://commanderspellbook.com), a free combo database, and lists the combos in the deck. It's a guide: intent counts too, so talk to your table.
 - **Mana curve:** how many cards cost 0, 1, 2 … 7 or more, the average, and the chance of 2 to 4 lands in your opening hand.
-- **Test hand:** draws practice hands from the deck, with mulligans and further draws.
+- **Lands** (the land helper): does the deck have enough lands of each colour? For every colour it shows how often its spells have the mana they need on the turn you could first cast them, how many more lands would do, and the hardest spells. It then shares out your basic lands better (**Use these** changes the deck) and lists lands you own that would fit (**Add**). It's plain arithmetic on the cards in the deck. Mana rocks and creatures that cost 2 or less count for half a land; mulligans aren't counted, so real games go a little better.
+- **Playtest:** play the deck on your own. Take mulligans, then press **Next turn** to untap and draw. Click a card in your hand to play it, or one on the table to tap it. Right-click for everything else: counters, graveyard, exile, back to your hand, on top or at the bottom of the library. **Library**, **Graveyard** and **Exile** open as lists to look for a card. Commanders wait in the command zone, with the extra cost of casting them again. There are tokens, a life total and **Undo**. The app doesn't check the rules: what's allowed is up to you.
 
 Decks match cards **by name**: any printing you own counts.
+
+### Lists
+A **Wishlist**, and any other lists you make with **+ New list**: cards you want or want to remember. They don't count as yours, and their prices are updated with the rest.
+- Add cards by name, with **Paste a list**, from the Search tab, by right-clicking a card in the collection, with **To a list…** in a deck's *Missing cards*, or in *Sets* for the cards you're missing.
+- At the top: how many cards, how many you already own one of, and what they cost together.
+- **I got it…** moves the selected cards into your collection. **Copy list** copies them for a shop or another app; **Price alert…** tells you when one gets cheaper.
+
+### Search
+Search every Magic card by name, type, rules text, colours, cost, price, set, rarity, format or what it does (ramp, removal…). Fill in as many boxes as you like and press **Search**.
+- **Colours:** *Only from these* finds cards with no other colours, *Exactly these* and *These and others* do what they say, and *Fits this commander* goes by colour identity.
+- **Every printing** lists each version of a card instead of one. The menu next to it sorts by name, price, cost, date or how much a card is played.
+- **Add** (or a double-click) puts the selected cards on the list, in the deck or in the binder chosen under *Add to*.
+
+The search is done by Scryfall, so it needs an internet connection; what you fill in is sent there.
 
 ### Tags (what cards do)
 Every card is tagged automatically using **Scryfall's tags**, so you can find cards by what they do, not just their name:
@@ -339,7 +356,11 @@ mtg_scanner/
   tab_collection.py, tab_decks.py   the Collection and Decks tabs
   scan_helpers.py, piles.py, trade.py   batch settings, sorting into piles, Trade mode
   collection_windows.py, set_progress.py, alerts.py   set completion and price alerts
-  deck_windows.py, deck_rules.py    format check, Commander bracket, mana curve, test hands
+  deck_windows.py, deck_rules.py    format check, Commander bracket, mana curve
+  land_window.py, lands.py          the land helper
+  playtest_window.py, playtest.py   playing a deck on your own
+  tab_lists.py, lists.py            the Lists tab: wishlist and other lists
+  tab_search.py, card_search.py     the Search tab
   cardview.py, theme.py             shared card preview, colours and widgets
 run_scanner.py                      entry point for the standalone program
 constraints.txt                     exact versions of the parts the app is tested with

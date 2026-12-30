@@ -33,7 +33,8 @@ This program does not send information to other computers unless the person usin
 or as described here:
 
 - **Scryfall** (api.scryfall.com, cards.scryfall.io): a card's name, set and number, to look up its
-  picture, text and prices, and card pictures for the picture index if you download it. Your card
+  picture, text and prices; what you fill in on the Search tab, when you press Search; and card
+  pictures for the picture index if you download it. Your card
   photos are not sent.
 - **Commander Spellbook** (backend.commanderspellbook.com), only when you press *Check combos* for a
   deck: the names and numbers of the deck's cards.

@@ -208,6 +208,15 @@ class Scryfall:
         data = self._json("/cards/search", {"q": query[:MAX_QUERY_CHARS], "unique": unique, "order": order})
         return data.get("data", []) if data else []
 
+    def search_page(self, query: str, unique: str = "cards", order: str = "name", direction: str = "auto",
+                    page: int = 1) -> tuple[list[dict], int, bool]:
+        """One page (up to 175 cards) of a search: (cards, how many there are in all, more to come?)."""
+        data = self._json("/cards/search", {"q": query[:MAX_QUERY_CHARS], "unique": unique, "order": order,
+                                            "dir": direction, "page": page})
+        if not data:
+            return [], 0, False
+        return data.get("data", []), int(data.get("total_cards") or 0), bool(data.get("has_more"))
+
     def prints_of(self, card: dict) -> list[dict]:
         """Every printing of a card. Kept on this PC for a few days (prices move): asked again
         after that, and when Scryfall can't be reached, the printings kept earlier are used."""

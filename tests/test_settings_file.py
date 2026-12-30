@@ -53,7 +53,7 @@ def test_the_app_copes(app, tmp_path, bad):
     app.settings = app._load_settings()
     app.set_advanced(True)
     app._picture_changed()
-    for t in ("Collection", "Decks", "Scan"):
+    for t in (*G.OTHER_TABS, "Scan"):
         app.show_tab(t)
         pump(app.root, 0.2)
     app.open_settings()

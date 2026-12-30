@@ -1,6 +1,7 @@
 """Extras of the Scan tab: batch settings, the sorting helper and the trade helper (part of App)."""
 from __future__ import annotations
 
+import tkinter as tk
 from tkinter import messagebox
 
 import customtkinter as ctk
@@ -10,7 +11,9 @@ from . import piles
 from . import theme as T
 from .scan_list import ScanList
 from .scryfall import ScryfallError
-from .trade import MINE, SIDES, THEIRS
+from .trade import MAX_TRADES, MINE, SIDES, THEIRS, Trade
+
+NEW_TRADE, RENAME_TRADE, DELETE_TRADE = "+ New trade…", "Rename this trade…", "Delete this trade…"
 
 
 class ScanHelpers:
@@ -122,12 +125,20 @@ class ScanHelpers:
 
     # ------------------------------------------------------------------- trade
     @property
+    def trade(self) -> Trade:
+        """The trade showing."""
+        return self.trades.current
+
+    @property
     def scan_list(self) -> ScanList:
         """The list cards are scanned into: the scan list, or one side of the trade."""
         return self.trade.sides[self.trade_side.get()] if self.trading else self._list
 
     def _build_trade_bar(self, master) -> None:
         self.trade_bar = ctk.CTkFrame(master, fg_color="transparent")
+        self.trade_name = tk.StringVar(value=self.trades.name)
+        self.trade_menu = T.option_menu(self.trade_bar, [self.trades.name], self.trade_name, command=self._trade_picked)
+        self.trade_menu.pack(fill="x", pady=(0, 6))
         self.trade_pick = T.segmented(self.trade_bar, list(SIDES), self.trade_side,
                                       command=lambda _: self._trade_side_changed(), height=34)
         self.trade_pick.pack(fill="x")
@@ -140,6 +151,37 @@ class ScanHelpers:
             lbl.grid(row=0, column=i)
         self.trade_diff = ctk.CTkLabel(self.trade_bar, text="", font=T.F(13), text_color=T.MUTED, wraplength=290)
         self.trade_diff.pack(pady=(0, 6))
+
+    def _trade_picked(self, choice: str) -> None:
+        """The menu with the open trades (and what you can do with them)."""
+        self.trade_name.set(self.trades.name)
+        if choice == NEW_TRADE:
+            res = T.form_dialog(self.root, "New trade", [
+                {"key": "name", "label": "With whom? (optional)", "placeholder": "e.g. Sam", "required": False}],
+                ok_text="Start")
+            if res is None:
+                return
+            if not self.trades.new(res["name"]):
+                messagebox.showinfo("Trades", f"You have {MAX_TRADES} trades open. Finish or delete one first.",
+                                    parent=self.root)
+                return
+        elif choice == RENAME_TRADE:
+            res = T.form_dialog(self.root, "Rename trade", [
+                {"key": "name", "label": "Name", "default": self.trades.name}], ok_text="Rename")
+            if res:
+                self.trades.rename(res["name"])
+            self._show_trade()
+            return
+        elif choice == DELETE_TRADE:
+            if len(self.trade) and not messagebox.askyesno(
+                    "Delete trade", f"Delete “{self.trades.name}” and the cards scanned for it?\n\nYour collection "
+                    "doesn't change.", parent=self.root):
+                return
+            self.trades.close()
+        else:
+            self.trades.switch(choice)
+        self.trade_side.set(MINE)
+        self._trade_side_changed()
 
     def _trade_side_changed(self) -> None:
         self._forget_list_card()
@@ -160,6 +202,8 @@ class ScanHelpers:
 
     def _show_trade(self) -> None:
         """Both totals, and who gives more."""
+        self.trade_name.set(self.trades.name)
+        self.trade_menu.configure(values=[*self.trades.names.values(), NEW_TRADE, RENAME_TRADE, DELETE_TRADE])
         mine, no_price1 = self.trade.value(MINE, self._entry_price)
         theirs, no_price2 = self.trade.value(THEIRS, self._entry_price)
         money = self.prices.money
@@ -194,6 +238,7 @@ class ScanHelpers:
                                    parent=self.root):
             return
         not_found = self.trade.finish(self.collection, self._binder_id())
+        self.trades.close()
         self._forget_list_card()
         self.trade_side.set(MINE)
         self.set_status("Trade done: your collection is up to date.", "ok")

@@ -52,7 +52,8 @@ def facts_for(collection, scryfall, names: list[str]) -> dict[str, dict]:
     Scryfall can't be reached, older ones will do."""
     names = list(dict.fromkeys(names))
     kept = collection.card_facts(names)
-    old = [n for n in names if n.lower() not in kept or kept[n.lower()]["at"] < time.time() - FACTS_MAX_AGE]
+    old = [n for n in names if n.lower() not in kept or kept[n.lower()]["at"] < time.time() - FACTS_MAX_AGE
+           or "mana" not in kept[n.lower()]]     # (kept by a version that didn't note it)
     if old:
         try:
             found, _ = scryfall.collection([{"name": front(n)} for n in old])
@@ -74,6 +75,7 @@ def facts_for(collection, scryfall, names: list[str]) -> dict[str, dict]:
                     "legalities": c.get("legalities") or {}, "game_changer": bool(c.get("game_changer")),
                     "identity": "".join(c.get("color_identity") or []), "type": c.get("type_line") or "",
                     "text": c.get("oracle_text") or "\n".join(f.get("oracle_text") or "" for f in faces),
+                    "mana": "".join(c.get("produced_mana") or []),
                     "keywords": [k.lower() for k in c.get("keywords") or []],
                     **{k: c["name"].lower() in t for k, t in tagged.items()}}
             collection.save_card_facts(fresh)

@@ -1,6 +1,6 @@
 """Undo for the collection: the last STEPS things done to it, one at a time.
 
-SQLite's own undo technique: temporary triggers note, for each change to the cards and binders,
+SQLite's own undo technique: temporary triggers note, for each change to the cards, binders and lists,
 the SQL that reverses it. Only changes made inside a step are noted (adding, removing, moving,
 quantities, conditions, binders, imports): not price updates or tagging, so undoing never puts
 old prices back. The notes are temporary: they go when the app closes.
@@ -36,7 +36,8 @@ class UndoLog:
             db.execute("INSERT INTO undo_state VALUES (0, 0)")
         on = "WHEN (SELECT active FROM undo_state) = 1"
         note = "INSERT INTO undo_log (step, sql) VALUES ((SELECT step FROM undo_state), "
-        for table, state in (("cards", _CARD_STATE), ("binders", ("name",))):
+        for table, state in (("cards", _CARD_STATE), ("binders", ("name",)), ("lists", ("name",)),
+                             ("list_cards", ("list_id", "quantity", "foil"))):
             cols = _cols(db, table)
             sets = " || ', ' || ".join(f"'{c}=' || quote(old.{c})" for c in state if c in cols)
             db.executescript(f"""

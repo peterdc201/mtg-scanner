@@ -56,6 +56,9 @@ class SetsWindow:
         self.copy_btn = T.button(foot, "Copy list", self._copy, primary=True, width=90)
         self.copy_btn.configure(state="disabled")
         self.copy_btn.pack(side="right")
+        self.list_btn = T.button(foot, "To a list…", self._to_list, width=90)
+        self.list_btn.configure(state="disabled")
+        self.list_btn.pack(side="right", padx=8)
         self.everything = tk.BooleanVar(value=False)
         T.switch(foot, "Special versions too", self.everything, command=self._picked).pack(side="left")
         _in_background(self.win, app.scryfall.sets, self._show, lambda: self._show({}))
@@ -86,6 +89,7 @@ class SetsWindow:
         self.cards.clear()
         self.missing = []
         self.copy_btn.configure(state="disabled")
+        self.list_btn.configure(state="disabled")
         self.head.configure(text=f"{info['name']}: looking…")
 
         def done(cards):
@@ -113,8 +117,17 @@ class SetsWindow:
             self.head.configure(text=f"{info['name']}: {len(cards)} missing, about {self.app.prices.money(total)}"
                                 + (f" ({unknown} without a price)" if unknown else ""))
             self.copy_btn.configure(state="normal")
+            self.list_btn.configure(state="normal")
         else:
             self.head.configure(text=f"{info['name']} is complete!")
+
+    def _to_list(self) -> None:
+        i = self.app.pick_list(self.win)
+        if i is not None:
+            self.app.lists.add(i, [(c, 1, "nonfoil" not in (c.get("finishes") or ["nonfoil"])) for c in self.missing])
+            self.app.data_changed()
+            self.list_btn.configure(text="Added ✓")
+            self.win.after(1500, lambda: self.list_btn.configure(text="To a list…"))
 
     def _copy(self) -> None:
         self.app.root.clipboard_clear()

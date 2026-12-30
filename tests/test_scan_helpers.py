@@ -232,13 +232,6 @@ def test_deck_windows(app, monkeypatch):
     pump(app.root, 0.3)
     assert sum(w.chart.counts) == 31
     w.destroy()
-    w = page.open_window(DW.TestHand)
-    w._do(w.game.mulligan)()
-    w._bottom(0)
-    assert len(w.labels) == 6
-    w._do(w.game.draw)()
-    assert len(w.labels) == 7 and w.head.cget("text").startswith("Turn 1")
-    w.win.destroy()
     pump(app.root, 0.3)
 
 

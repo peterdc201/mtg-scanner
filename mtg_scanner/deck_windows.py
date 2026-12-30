@@ -1,5 +1,4 @@
-"""Windows of the Decks tab: the deck check (format and Commander bracket), the mana curve and
-practice opening hands."""
+"""Windows of the Decks tab: the deck check (format and Commander bracket) and the mana curve."""
 from __future__ import annotations
 
 import threading
@@ -7,13 +6,9 @@ import tkinter as tk
 import webbrowser
 
 import customtkinter as ctk
-from PIL import Image
 
 from . import deck_rules as R
 from . import theme as T
-
-CARD = (128, 178)
-PER_ROW = 7
 
 
 def _wrapped(master, text, color=T.TEXT, size=13, width=520, **pack) -> ctk.CTkLabel:
@@ -211,94 +206,3 @@ def curve_window(tab, deck: dict, lines) -> ctk.CTkToplevel:
                              font=T.F(10, "bold")).pack(side="left", padx=(0, 5))
                 ctk.CTkLabel(row, text=str(n), font=T.F(13, "bold"), text_color=T.TEXT).pack(side="left", padx=(0, 14))
     return win
-
-
-class TestHand:
-    """Practice opening hands, with the cards' pictures."""
-
-    def __init__(self, tab, deck: dict, lines, rng=None):
-        self.app = tab.app
-        self.game = R.Goldfish(lines, rng)
-        self.pics: dict[str, ctk.CTkImage] = {}
-        self.labels: list[ctk.CTkLabel] = []
-        self.wanted: set[str] = set()
-        self.win = T.window(self.app.root, f"Test hand: {deck['name']}", "1100x600")
-        body = ctk.CTkFrame(self.win, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=22, pady=20)
-        self.head = T.title(body, "")
-        self.head.pack(anchor="w")
-        self.sub = _wrapped(body, "", T.MUTED, 12, 900, pady=(2, 10))
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(side="bottom", fill="x", pady=(12, 0))
-        T.button(row, "New hand", self._do(self.game.new_hand), primary=True, width=110).pack(side="left")
-        self.mull = T.button(row, "Mulligan", self._do(self.game.mulligan), width=100)
-        self.mull.pack(side="left", padx=8)
-        self.draw = T.button(row, "Draw a card", self._do(self.game.draw), width=110)
-        self.draw.pack(side="left")
-        self.table = ctk.CTkScrollableFrame(body, fg_color="transparent", scrollbar_button_color=T.BORDER)
-        self.table.pack(fill="both", expand=True)
-        self.show()
-
-    def _do(self, fn):
-        def run():
-            fn()
-            self.show()
-        return run
-
-    def _bottom(self, i: int) -> None:
-        if self.game.to_bottom:
-            self.game.bottom(i)
-            self.show()
-
-    def show(self) -> None:
-        g = self.game
-        lands = sum(R.is_land(l) for l in g.hand)
-        n = len(g.hand)
-        self.head.configure(text=(f"Turn {g.turn}: " if g.turn else "") + f"{n} card{'' if n == 1 else 's'}, "
-                                 f"{lands} land{'' if lands == 1 else 's'}")
-        left = g.to_bottom
-        self.sub.configure(text=f"Click {left} card{'' if left == 1 else 's'} to put on the bottom of the deck."
-                           if left else f"{len(g.library)} cards left in the deck.",
-                           text_color=T.BUSY if left else T.MUTED)
-        self.mull.configure(state="normal" if g.turn == 0 and g.mulligans < 6 else "disabled")
-        self.draw.configure(state="disabled" if left or not g.library else "normal")
-        for w in self.labels:
-            w.destroy()
-        self.labels = []
-        for i, l in enumerate(g.hand):
-            pic = self.pics.get(l.row.get("image_url") or "")
-            lbl = ctk.CTkLabel(self.table, text="" if pic else R.front(l.name), image=pic, width=CARD[0], height=CARD[1],
-                               fg_color="transparent" if pic else T.SURFACE, corner_radius=T.RADIUS, font=T.F(12),
-                               text_color=T.TEXT, wraplength=CARD[0] - 16)
-            lbl.grid(row=i // PER_ROW, column=i % PER_ROW, padx=(0, 6), pady=(0, 6))
-            lbl.bind("<Button-1>", lambda e, i=i: self._bottom(i))
-            self.labels.append(lbl)
-        self._fetch()
-
-    def _fetch(self) -> None:
-        """Get the pictures that aren't here yet, in the background."""
-        urls = {l.row.get("image_url") for l in self.game.hand} - {None, ""} - set(self.pics) - self.wanted
-        if not urls:
-            return
-        self.wanted |= urls
-
-        def work():
-            for url in urls:
-                try:
-                    path = self.app.scryfall.image_path_for_url(url)
-                    img = Image.open(path).convert("RGB") if path else None
-                    if img:
-                        img = T.rounded(img.resize((CARD[0] * 2, CARD[1] * 2), Image.LANCZOS), 12, T.BG)
-                except Exception:
-                    img = None                          # (its name is shown instead)
-                T.from_thread(lambda url=url, img=img: self._got(url, img))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _got(self, url: str, img) -> None:
-        self.wanted.discard(url)
-        if img is None or not self.win.winfo_exists():
-            return
-        self.pics[url] = ctk.CTkImage(img, size=CARD)
-        for l, lbl in zip(self.game.hand, self.labels):
-            if l.row.get("image_url") == url:
-                lbl.configure(image=self.pics[url], text="", fg_color="transparent")

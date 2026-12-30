@@ -130,8 +130,8 @@ class TabBar(ctk.CTkFrame):
         self.variable, self.command, self.tabs = variable, command, {}
         for v in values:
             box = ctk.CTkFrame(self, fg_color="transparent")
-            box.pack(side="left", padx=(0, 6))
-            b = ctk.CTkButton(box, text=v, width=len(v) * 9 + 28, height=32, corner_radius=RADIUS,
+            box.pack(side="left", padx=(0, 2))
+            b = ctk.CTkButton(box, text=v, width=len(v) * 9 + 16, height=32, corner_radius=RADIUS,
                               fg_color="transparent",
                               hover_color=SURFACE, font=F(15), command=lambda v=v: self._pick(v))
             b.pack(padx=4)
@@ -273,9 +273,10 @@ class Table(ctk.CTkFrame):
     """A dark, striped ttk.Treeview with a slim scrollbar.
 
     columns: [(key, label, width, anchor, stretch)]
+    optional: columns left out when the table is too narrow for the names (e.g. the card type)
     """
 
-    def __init__(self, master, columns, multi=False):
+    def __init__(self, master, columns, multi=False, optional=()):
         super().__init__(master, fg_color=PANEL, corner_radius=0)
         _style_tables()
         self.keys = [c[0] for c in columns]
@@ -285,6 +286,10 @@ class Table(ctk.CTkFrame):
         for key, label, width, anchor, stretch in columns:
             self.tree.heading(key, text=label, anchor=anchor)
             self.tree.column(key, width=width, minwidth=min(width, 40), stretch=stretch, anchor=anchor)
+        self._widths = [(c[0], c[2], c[4]) for c in columns]
+        self._optional = tuple(optional)
+        self._hidden: tuple = ()
+        self.tree.bind("<Configure>", self._fit_columns, add="+")
         for tag, kw in {"odd": {"background": PANEL}, "even": {"background": STRIPE},
                         "header": {"background": PANEL, "foreground": MUTED, "font": (_family, 10, "bold")},
                         "ok": {"foreground": OK}, "warn": {"foreground": BUSY},
@@ -293,9 +298,44 @@ class Table(ctk.CTkFrame):
         sb = ctk.CTkScrollbar(self, command=self.tree.yview, button_color=SURFACE, width=10,
                               button_hover_color=MUTED, fg_color="transparent")
         self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")         # (first: the table narrows, not the scrollbar)
         self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self._n = 0
+
+    def _fit_columns(self, event) -> None:
+        """The columns that stretch (names, types) take what the fixed ones leave, narrower or
+        wider: so every column stays in view however narrow the window is."""
+        def share(hide):
+            cols = [c for c in self._widths if c[0] not in hide]
+            fixed = sum(w for _, w, stretch in cols if not stretch)
+            return cols, event.width - fixed - 4
+
+        cols, room = share(())
+        hide: tuple = ()
+        first = next((w for _, w, s in cols if s), 0)            # the first stretching column: the name
+        if self._optional and room * first / max(1, sum(w for _, w, s in cols if s)) < 150:
+            hide = self._optional
+            cols, room = share(hide)
+        try:
+            if hide != self._hidden:
+                self._hidden = hide
+                self.tree.configure(displaycolumns=[k for k in self.keys if k not in hide])
+            stretching = [(k, w) for k, w, s in cols if s]
+            if not stretching or room <= 0:
+                return
+            # each gets 60 first, then the name is filled up to its normal width before the others
+            left = room - 60 * len(stretching)
+            widths = {}
+            for k, w in stretching:
+                extra = max(0, min(w - 60, left))
+                widths[k] = 60 + extra
+                left -= extra
+            for k, w in stretching:                     # what is still left: shared out
+                widths[k] += max(0, left) * w // sum(w for _, w in stretching)
+            for k, w in widths.items():
+                self.tree.column(k, width=int(w))
+        except tk.TclError:
+            return
 
     def clear(self):
         self.tree.delete(*self.tree.get_children())
@@ -336,6 +376,59 @@ def menu(master) -> tk.Menu:
 
 
 # --------------------------------------------------------------- dialogs
+class WrapRow(ctk.CTkFrame):
+    """A row of buttons in two groups, left and right; when the window is too narrow for both, the
+    right group moves onto a line of its own (instead of being cut off)."""
+    def __init__(self, master, **kw):
+        super().__init__(master, fg_color="transparent", **kw)
+        self.left = ctk.CTkFrame(self, fg_color="transparent")
+        self.right = ctk.CTkFrame(self, fg_color="transparent")
+        self.grid_columnconfigure(1, weight=1)
+        self.left.grid(row=0, column=0, sticky="w")
+        self.right.grid(row=0, column=1, sticky="e")
+        self._wrapped = False
+        self.bind("<Configure>", lambda e: self.after_idle(self._fit), add="+")
+
+    def _fit(self):
+        try:
+            need = self.left.winfo_reqwidth() + self.right.winfo_reqwidth() + 16
+            wrap = self.winfo_width() > 1 and need > self.winfo_width()
+        except tk.TclError:
+            return
+        if wrap != self._wrapped:
+            self._wrapped = wrap
+            if wrap:
+                self.right.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            else:
+                self.right.grid(row=0, column=1, columnspan=1, sticky="e", pady=0)
+
+
+def keep_on_screen(win, delay: int = 200) -> None:
+    """Once a window is drawn, make sure it fits the screen and its title bar is on it (a small
+    laptop screen, or Windows scaling at 150 %), so it can always be moved and closed."""
+    def fit():
+        try:
+            if not win.winfo_exists():
+                return
+            if getattr(win, "_cut_to_screen", False):   # cut down before: let it take its own size again
+                tk.Wm.wm_geometry(win, "")
+                win._cut_to_screen = False
+            win.update_idletasks()
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            w, h = win.winfo_width(), win.winfo_height()
+            x, y = win.winfo_x(), win.winfo_y()
+            nw, nh = min(w, sw - 16), min(h, sh - 90)          # (room for the taskbar and title bar)
+            nx, ny = min(max(x, 0), max(sw - nw, 0)), min(max(y, 0), max(sh - nh - 60, 0))
+            if (nw, nh) != (w, h):
+                tk.Wm.wm_geometry(win, f"{nw}x{nh}+{nx}+{ny}")  # (screen pixels: not scaled again)
+                win._cut_to_screen = True
+            elif (nx, ny) != (x, y):
+                tk.Wm.wm_geometry(win, f"+{nx}+{ny}")
+        except tk.TclError:
+            pass  # nosec B110 - closed meanwhile
+    win.after(delay, fit)
+
+
 def form_dialog(root, heading: str, fields: list[dict], ok_text="OK") -> dict | None:
     """Small modal form. fields: [{key, label, kind: text|choice|number, default, options}]."""
     win = ctk.CTkToplevel(root)
@@ -343,6 +436,7 @@ def form_dialog(root, heading: str, fields: list[dict], ok_text="OK") -> dict | 
     win.configure(fg_color=BG)
     win.resizable(False, False)
     win.transient(root)
+    keep_on_screen(win)
     result: dict = {}
     body = ctk.CTkFrame(win, fg_color="transparent")
     body.pack(fill="both", expand=True, padx=22, pady=20)
@@ -394,6 +488,7 @@ def text_dialog(root, heading: str, text: str = "", hint: str = "", buttons=(), 
     win.geometry("560x620")
     win.configure(fg_color=BG)
     win.transient(root)
+    keep_on_screen(win)
     body = ctk.CTkFrame(win, fg_color="transparent")
     body.pack(fill="both", expand=True, padx=22, pady=20)
     title(body, heading, 16).pack(anchor="w")

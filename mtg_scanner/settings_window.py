@@ -87,6 +87,7 @@ class SettingsWindow:
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         win.lift()
         win.focus_force()
+        T.keep_on_screen(win, 50)
 
     def _paint_swatches(self) -> None:
         """Each swatch always shows its own colour; the chosen one gets a white ring and a tick."""

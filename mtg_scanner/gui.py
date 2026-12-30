@@ -37,7 +37,9 @@ from .sounds import Sounds
 from .update_window import UpdateButton, Updates, UpdateWindow
 from .visual import IndexBuilder, VisualIndex, adjust, best_of, fingerprint, sharpen, tone_table
 
-PREVIEW_W = 520
+PREVIEW_W = 520           # the camera picture is looked at this wide (it's shown smaller in a small window)
+MIN_PREVIEW_W = 320
+MIN_WINDOW = (1100, 640)  # fits a 1366x768 laptop, and a 1080p screen at 150 % scaling
 STABLE_FRAMES = 8        # card must be steady this many frames before auto-scan
 REMOVED_FRAMES = 10      # card must be gone this many frames before the next auto-scan
 LIFTED_FRAMES = 45       # gone this long (~1.5 s): really lifted away, not just glare or a flicker
@@ -159,10 +161,13 @@ class App:
         self.current_card: dict | None = None
         self.current_reading: CardReading | None = None
         self._images: dict[str, ctk.CTkImage] = {}
+        self._preview = (PREVIEW_W, int(PREVIEW_W * 9 / 16))   # how big the camera picture is shown
+        self._hidden = False                  # the window is minimized: the camera picture isn't used
+        self._layout_job = None
 
         root.title("MTG Card Scanner")
         root.geometry("1460x900")
-        root.minsize(1300, 800)
+        root.minsize(*MIN_WINDOW)
         root.configure(fg_color=BG_COLOR)
         self._build_header(reader_name)
         self.pages = {}
@@ -172,6 +177,7 @@ class App:
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(1, weight=1)
         self.show_tab("Scan")
+        root.bind("<Configure>", self._window_changed, add="+")
         self.data_changed()
         self.root.after(2000, self.start_tagging)
         self.root.after(8000, self._maybe_update_index)
@@ -187,13 +193,15 @@ class App:
         header = ctk.CTkFrame(self.root, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 12))
         try:
-            ctk.CTkLabel(header, text="", image=window_icon.header_logo()).pack(side="left")
+            self._logo = ctk.CTkLabel(header, text="", image=window_icon.header_logo())
         except Exception:   # the logo is decoration: never let it stop the app
-            ctk.CTkLabel(header, text="◆", font=T.F(22, "bold"), text_color=T.ACCENT).pack(side="left")
-        ctk.CTkLabel(header, text="  Card Scanner", font=T.F(18, "bold"), text_color=T.TEXT).pack(side="left")
+            self._logo = ctk.CTkLabel(header, text="◆", font=T.F(22, "bold"), text_color=T.ACCENT)
+        self._logo.pack(side="left")
+        self._title = ctk.CTkLabel(header, text="  Card Scanner", font=T.F(18, "bold"), text_color=T.TEXT)
+        self._title.pack(side="left")
 
         self.tab = tk.StringVar(value="Scan")
-        T.TabBar(header, list(TABS), self.tab, command=self.show_tab).pack(side="left", padx=(32, 24))
+        T.TabBar(header, list(TABS), self.tab, command=self.show_tab).pack(side="left", padx=(20, 12))
 
         pill = ctk.CTkFrame(header, fg_color="transparent")
         pill.pack(side="right")
@@ -225,12 +233,12 @@ class App:
         T.section(box, "Prices").pack(side="left", padx=(0, 8))
         self.market_var = tk.StringVar(value=self.prices.market.label)
         self.market_menu = T.option_menu(box, [m.label for m in MARKETS], self.market_var,
-                                         command=self._market_picked, width=196)
+                                         command=self._market_picked, width=164)
         self.market_menu.configure(height=32)
         self.market_menu.pack(side="left")
         self.currency_var = tk.StringVar(value=self.prices.currency)
         self.currency_menu = T.option_menu(box, list(CURRENCIES), self.currency_var,
-                                           command=self._currency_picked, width=82)
+                                           command=self._currency_picked, width=74)
         self.currency_menu.configure(height=32)
         self.currency_menu.pack(side="left", padx=(6, 0))
         self._show_currency_menu()
@@ -461,7 +469,7 @@ class App:
         self.status_dot.pack(side="left", padx=(2, 6), pady=4)
         self.status_text = ctk.CTkLabel(status, text="Hold a card under the camera on a dark, plain background.",
                                         text_color=T.TEXT, font=T.F(13), anchor="w", justify="left",
-                                        wraplength=PREVIEW_W - 100)
+                                        wraplength=PREVIEW_W - 60)
         self.status_text.pack(side="left", fill="x", expand=True, pady=4)
 
         pick = ctk.CTkFrame(cam, fg_color="transparent")
@@ -470,7 +478,7 @@ class App:
         self.camera_var = tk.StringVar(value=PHONE_LABEL if self.camera.index == PHONE_INDEX
                                        else f"Camera {self.camera.index + 1}")
         self.camera_menu = T.option_menu(pick, [self.camera_var.get()], self.camera_var,
-                                         command=self._camera_picked, width=260)
+                                         command=self._camera_picked, width=150)
         self.camera_menu.pack(side="left", fill="x", expand=True)
         self.camera_refresh = T.button(pick, "↻", self.find_cameras, width=40)
         self.camera_refresh.pack(side="left", padx=(8, 0))
@@ -514,7 +522,7 @@ class App:
 
 
         # Result
-        card = T.panel(page, width=300)
+        card = self._result_panel = T.panel(page, width=300)
         card.grid(row=0, column=1, sticky="ns", padx=10)
         card.pack_propagate(False)
         body = ctk.CTkFrame(card, fg_color="transparent")
@@ -523,9 +531,9 @@ class App:
                                   empty_text="No card yet\n\nScan a card to see it here", tags_for=self.tags_for)
         self.card_view.pack(fill="both", expand=True)
         self.add_btn = T.button(body, "Add to collection", self.add_current, primary=True, height=40)
-        self.add_btn.pack(fill="x", pady=(10, 0))
+        self.add_btn.pack(side="bottom", fill="x", pady=(10, 0), before=self.card_view)   # (always in view)
         row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(8, 0))
+        row.pack(side="bottom", fill="x", pady=(8, 0), before=self.add_btn)
         row.grid_columnconfigure((0, 1), weight=1)
         T.button(row, "Other printing", self.choose_printing).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         T.button(row, "Scryfall ↗", self.open_scryfall).grid(row=0, column=1, sticky="ew", padx=(4, 0))
@@ -540,9 +548,9 @@ class App:
         brow.pack(fill="x", pady=(10, 0))
         self.target_binder = tk.StringVar(value="Main")
         self.binder_menu = T.option_menu(brow, ["Main"], self.target_binder,
-                                         command=lambda _: self.data_changed(retag=False), width=200)
+                                         command=lambda _: self.data_changed(retag=False), width=120)
+        T.button(brow, "+ Binder", self.pages_new_binder, width=80).pack(side="right", padx=(8, 0))
         self.binder_menu.pack(side="left", fill="x", expand=True)
-        T.button(brow, "+ Binder", self.pages_new_binder, width=80).pack(side="left", padx=(8, 0))
         mrow = ctk.CTkFrame(rb, fg_color="transparent")
         mrow.pack(fill="x", pady=(10, 0))
         T.section(mrow, "Mode").pack(side="left", padx=(2, 10))
@@ -575,7 +583,6 @@ class App:
         self.list_table.tree.bind("<Delete>", lambda e: self._list_remove())
         self.list_table.tree.bind("<BackSpace>", lambda e: self._list_remove())
         la = ctk.CTkFrame(self.list_frame, fg_color="transparent")
-        la.pack(fill="x", pady=(10, 0))
         T.button(la, "−", lambda: self._list_bump(-1), width=36).pack(side="left")
         T.button(la, "+", lambda: self._list_bump(1), width=36).pack(side="left", padx=5)
         T.button(la, "✦ Foil", self._list_foil, width=62).pack(side="left")
@@ -583,7 +590,8 @@ class App:
         T.button(la, "Remove", self._list_remove, danger=True, width=70).pack(side="left")
         T.button(la, "Clear", self._list_clear, width=56).pack(side="right")
         self.add_all_btn = T.button(self.list_frame, "Add all", self.add_all, primary=True, height=40)
-        self.add_all_btn.pack(fill="x", pady=(8, 0))
+        self.add_all_btn.pack(side="bottom", fill="x", pady=(8, 0), before=self.list_table)   # (always in view)
+        la.pack(side="bottom", fill="x", pady=(10, 0), before=self.add_all_btn)
 
         # recently added to the collection
         self.recent_frame = ctk.CTkFrame(holder, fg_color="transparent")
@@ -592,7 +600,7 @@ class App:
                                                   ("price", self.prices.code, 60, "e", False)])
         self.recent.pack(fill="both", expand=True)
         acts = ctk.CTkFrame(self.recent_frame, fg_color="transparent")
-        acts.pack(fill="x", pady=(10, 0))
+        acts.pack(side="bottom", fill="x", pady=(10, 0), before=self.recent)
         T.button(acts, "−", lambda: self._recent_bump(-1), width=40).pack(side="left")
         T.button(acts, "+", lambda: self._recent_bump(1), width=40).pack(side="left", padx=6)
         T.button(acts, "Undo last", self._undo_last, width=90).pack(side="right")
@@ -943,6 +951,7 @@ class App:
         win = ctk.CTkToplevel(self.root)
         win.title("Use your phone as the camera")
         win.configure(fg_color=T.BG)
+        T.keep_on_screen(win)
         win.resizable(False, False)
         win.transient(self.root)
         body = ctk.CTkFrame(win, fg_color="transparent")
@@ -1258,6 +1267,8 @@ class App:
             self.busy = False
             self.set_status("Reading the card took far too long, so it was stopped. Is the AI still running? "
                             "Press Scan now to try again.", "error")
+        if self._window_hidden():      # minimized: nothing is scanned (and it starts afresh after)
+            return
         if self.tab.get() == "Scan":   # don't scan while you're building decks
             frame = self.camera.read() if self.camera.is_open() else None
             self._watch_feed(frame)
@@ -1278,6 +1289,10 @@ class App:
                     cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
                     cv2.putText(view, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
                                 cv2.LINE_AA)
+                if view.shape[1] != self._preview[0]:     # a smaller window: shown smaller
+                    pw = self._preview[0]
+                    view = cv2.resize(view, (pw, int(view.shape[0] * pw / view.shape[1])),
+                                      interpolation=cv2.INTER_AREA)
                 img = T.rounded(Image.fromarray(cv2.cvtColor(view, cv2.COLOR_BGR2RGB)), T.RADIUS)
                 self._set_image(self.cam_label, "cam", img)
                 if self.tuner is not None:
@@ -1286,6 +1301,76 @@ class App:
                     self._auto_scan_step(frame)
             elif not self.camera.is_open() and not isinstance(self.camera, _NoCamera):
                 self.set_status("This camera isn't working. Pick another one in the Camera menu below.", "error")
+
+    # ------------------------------------------------------ the window itself
+    def _window_hidden(self) -> bool:
+        """Minimized (or not on screen at all). Coming back, the card under the camera is looked at
+        afresh, and the camera watchdog starts counting again (no restart for the time away)."""
+        try:
+            hidden = self.root.state() in ("iconic", "withdrawn")
+        except tk.TclError:
+            hidden = True
+        if hidden != self._hidden:
+            self._hidden = hidden
+            self.stable = 0
+            self.recent_crops.clear()
+            self._live_gen += 1               # (a live match from before isn't used)
+            self._feed_ok = self._feed_seen = time.monotonic()
+        return hidden
+
+    def _window_changed(self, event) -> None:
+        """The window was resized (or moved): fit the layout once it settles."""
+        if event.widget is not self.root:
+            return
+        if self._layout_job is not None:
+            try:
+                self.root.after_cancel(self._layout_job)
+            except tk.TclError:
+                pass  # nosec B110 - it had run already
+        self._layout_job = self.root.after(150, self._fit_layout)
+
+    def _fit_layout(self) -> None:
+        """Camera picture and card picture as big as the window allows (full size from about
+        1460x900; never so big that the buttons below them are cut off)."""
+        self._layout_job = None
+        try:
+            scale = ctk.ScalingTracker.get_window_scaling(self.root)
+            w, h = self.root.winfo_width() / scale, self.root.winfo_height() / scale
+        except Exception:
+            return
+        if w < 200 or h < 200:                # (not drawn yet, or minimized)
+            return
+        narrow = w < 1250
+        middle = 280 if narrow else 300                   # the card in the middle
+        if int(self._result_panel.cget("width")) != middle:
+            self._result_panel.configure(width=middle)
+        by_width = w - 48 - 20 - middle - 340 - 48        # margins, result panel, binder panel, padding
+        by_height = (h - 64 - 24 - 130 - 14 - 240) * 16 / 9   # header, margins, status, controls
+        pw = int(max(MIN_PREVIEW_W, min(PREVIEW_W, by_width, by_height)))
+        preview = (pw, int(pw * 9 / 16))
+        if preview != self._preview:
+            self._preview = preview
+            self.cam_label.configure(width=preview[0], height=preview[1])
+            self.status_text.configure(wraplength=preview[0] - 60)
+            self.index_label.configure(wraplength=max(220, preview[0] - 140))
+        roomy = h >= 800                      # room for the card's text and the other markets' prices
+        ih = int(max(200, min(348, h - 64 - 24 - 36 - (340 if roomy else 250))))   # what's under the picture
+        size = (round(ih * 250 / 348), ih)
+        self.card_view.set_roomy(roomy)
+        decks = self.pages.get("Decks")
+        if decks is not None:
+            decks.show_preview(h >= 980)        # (a short window: the list and its buttons come first)
+            decks.set_narrow(narrow)
+        coll = self.pages.get("Collection")
+        if coll is not None and int(coll.side.cget("width")) != (260 if narrow else 300):
+            coll.side.configure(width=260 if narrow else 300)
+        if narrow:                            # a narrow window: the tabs say where you are
+            self._title.pack_forget()
+        elif not self._title.winfo_manager():
+            self._title.pack(side="left", after=self._logo)
+        for view in (self.card_view, getattr(self.pages.get("Collection"), "preview", None)):
+            if view is not None and view.image_size != size:
+                view.set_image_size(size)
 
     def _daily_backup(self) -> None:
         """Copy the collection to the backups folder once a day (in the background)."""
@@ -1739,6 +1824,7 @@ class App:
         win.title(f"Printings of {self.current_card['name']}")
         win.geometry("480x560")
         win.configure(fg_color=T.BG)
+        T.keep_on_screen(win)
         win.transient(self.root)
         head = ctk.CTkFrame(win, fg_color="transparent")
         head.pack(fill="x", padx=18, pady=(16, 8))

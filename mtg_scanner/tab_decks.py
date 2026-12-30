@@ -45,7 +45,7 @@ class DecksTab(ctk.CTkFrame):
 
     # ------------------------------------------------------------- layout
     def _build_list(self) -> None:
-        p = T.panel(self, width=230)
+        p = self.list_panel = T.panel(self, width=230)
         p.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         p.pack_propagate(False)
         body = ctk.CTkFrame(p, fg_color="transparent")
@@ -89,24 +89,26 @@ class DecksTab(ctk.CTkFrame):
         self.table = T.Table(body, [
             ("qty", "Qty", 44, "center", False), ("name", "Name", 190, "w", True),
             ("type", "Type", 160, "w", True), ("have", "Have", 60, "center", False),
-            ("status", "Status", 140, "w", False), ("price", self.app.prices.code, 62, "e", False)])
+            ("status", "Status", 120, "w", False), ("price", self.app.prices.code, 62, "e", False)],
+            optional=("type",))
         self.table.pack(fill="both", expand=True, pady=(12, 0))
         self.table.on_select(self.on_select_line)
         self.table.tree.bind("<Delete>", lambda e: self.remove_line())
 
-        actions = ctk.CTkFrame(body, fg_color="transparent")
-        actions.pack(fill="x", pady=(12, 0))
-        T.button(actions, "−", lambda: self.bump(-1), width=40).pack(side="left")
-        T.button(actions, "+", lambda: self.bump(1), width=40).pack(side="left", padx=6)
-        T.button(actions, "Main ⇄ Side", self.toggle_board, width=104).pack(side="left")
-        T.button(actions, "Commander", lambda: self.move_board("commander"), width=96).pack(side="left", padx=6)
-        T.button(actions, "Remove", self.remove_line, danger=True, width=76).pack(side="left")
-        T.button(actions, "Missing cards", self.show_missing, width=112).pack(side="right")
-        T.button(actions, "Export", self.export_deck, width=70).pack(side="right", padx=6)
-        T.button(actions, "Import list", self.import_deck, width=92).pack(side="right")
+        actions = T.WrapRow(body)
+        actions.pack(side="bottom", fill="x", pady=(12, 0), before=self.table)   # (always in view)
+        left, right = actions.left, actions.right
+        T.button(left, "−", lambda: self.bump(-1), width=40).pack(side="left")
+        T.button(left, "+", lambda: self.bump(1), width=40).pack(side="left", padx=6)
+        T.button(left, "Main ⇄ Side", self.toggle_board, width=104).pack(side="left")
+        T.button(left, "Commander", lambda: self.move_board("commander"), width=96).pack(side="left", padx=6)
+        T.button(left, "Remove", self.remove_line, danger=True, width=76).pack(side="left")
+        T.button(right, "Missing cards", self.show_missing, width=112).pack(side="right")
+        T.button(right, "Export", self.export_deck, width=70).pack(side="right", padx=6)
+        T.button(right, "Import list", self.import_deck, width=92).pack(side="right")
 
     def _build_add(self) -> None:
-        p = T.panel(self, width=310)
+        p = self.add_panel = T.panel(self, width=310)
         p.grid(row=0, column=2, sticky="ns", padx=(10, 0))
         p.pack_propagate(False)
         body = ctk.CTkFrame(p, fg_color="transparent")
@@ -131,17 +133,32 @@ class DecksTab(ctk.CTkFrame):
         self.results.on_double(lambda: self.add_result("main"))
         self.hint = ctk.CTkLabel(body, text="Free = copies not used by other built decks.\nDouble-click to add.",
                                  text_color=T.MUTED, font=T.F(11), justify="left", anchor="w")
-        self.hint.pack(fill="x", pady=(4, 0))
+        self.preview = CardView(body, self.app.scryfall, prices=self.app.prices, image_size=(150, 209), compact=True,
+                                tags_for=self.app.tags_for, remember_back=self.app.collection.set_back_image)
+        self.preview.pack(side="bottom", fill="x", before=self.results)   # (bottom up: picture, buttons,
+        self.hint.pack(side="bottom", fill="x", pady=(4, 0), before=self.results)   # hint: always in view)
 
         row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(8, 10))
+        row.pack(side="bottom", fill="x", pady=(8, 10), before=self.hint)
+        self._add_row = row
         row.grid_columnconfigure((0, 1), weight=1)
         T.button(row, "+ Main", lambda: self.add_result("main"), primary=True).grid(row=0, column=0, sticky="ew", padx=(0, 4))
         T.button(row, "+ Side", lambda: self.add_result("side")).grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
-        self.preview = CardView(body, self.app.scryfall, prices=self.app.prices, image_size=(150, 209), compact=True,
-                                tags_for=self.app.tags_for, remember_back=self.app.collection.set_back_image)
-        self.preview.pack(fill="x")
+    def set_narrow(self, narrow: bool) -> None:
+        """A narrow window: the deck list and the add-cards panel give room to the deck itself."""
+        for panel, wide, thin in ((self.list_panel, 230, 210), (self.add_panel, 310, 270)):
+            want = thin if narrow else wide
+            if int(panel.cget("width")) != want:
+                panel.configure(width=want)
+
+    def show_preview(self, show: bool) -> None:
+        if show == bool(self.preview.winfo_manager()):
+            return
+        if show:
+            self.preview.pack(side="bottom", fill="x", before=self._add_row)
+        else:
+            self.preview.pack_forget()
 
     # ---------------------------------------------------------- deck list
     def prices_changed(self) -> None:

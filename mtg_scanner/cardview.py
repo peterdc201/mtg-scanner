@@ -102,6 +102,24 @@ class CardView(ctk.CTkFrame):
                                  justify="left", wraplength=wrap)
         self.note.pack(fill="x", pady=(4, 0))
 
+    def set_roomy(self, roomy: bool) -> None:
+        """In a small window, leave out the card's text box and the other markets' prices."""
+        if self.compact or self.oracle is None or roomy == bool(self.oracle.winfo_manager()):
+            return
+        if roomy:
+            self.other_prices.pack(fill="x", pady=(4, 0), after=self.prices)
+            self.oracle.pack(fill="both", expand=True, pady=(10, 0), before=self.note)
+        else:
+            self.other_prices.pack_forget()
+            self.oracle.pack_forget()
+
+    def set_image_size(self, size: tuple[int, int]) -> None:
+        """Show the card picture at another size (the window got smaller or bigger)."""
+        self.image_size = size
+        self.image.configure(width=size[0], height=size[1])
+        if self.card is not None and not self._frames:
+            self.show(self.card, self.note.cget("text"))
+
     # ------------------------------------------------------------------
     def show(self, card: dict, note: str = "") -> None:
         self.card = card

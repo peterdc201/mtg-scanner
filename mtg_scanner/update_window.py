@@ -173,6 +173,7 @@ class UpdateWindow:
         win = self.win = ctk.CTkToplevel(app.root)
         win.title("App updates")
         win.configure(fg_color=T.BG)
+        T.keep_on_screen(win)
         win.resizable(False, False)
         win.transient(app.root)
         body = self.body = ctk.CTkFrame(win, fg_color="transparent")

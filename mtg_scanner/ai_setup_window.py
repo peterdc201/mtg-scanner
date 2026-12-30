@@ -23,6 +23,7 @@ class AISetupWindow:
         win = self.win = ctk.CTkToplevel(app.root)
         win.title("Set up local AI")
         win.configure(fg_color=T.BG)
+        T.keep_on_screen(win)
         win.resizable(False, False)
         win.transient(app.root)
         win.protocol("WM_DELETE_WINDOW", self.close)

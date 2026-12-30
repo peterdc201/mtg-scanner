@@ -39,7 +39,7 @@ class CollectionTab(ctk.CTkFrame):
         self.grid_rowconfigure(0, weight=1)
         main = T.panel(self)
         main.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        side = T.panel(self, width=300)
+        side = self.side = T.panel(self, width=300)
         side.grid(row=0, column=1, sticky="ns")
         side.pack_propagate(False)
 
@@ -71,7 +71,7 @@ class CollectionTab(ctk.CTkFrame):
 
         tools = ctk.CTkFrame(body, fg_color="transparent")
         tools.pack(fill="x", pady=(14, 8))
-        self.search = T.entry(tools, "Search name, set or type…")
+        self.search = T.entry(tools, "Search name, set or type…", width=120)
         self.search.pack(side="left", fill="x", expand=True)
         self.search.bind("<KeyRelease>", lambda e: self.refresh())
         T.section(tools, "Tag").pack(side="left", padx=(14, 6))
@@ -89,7 +89,8 @@ class CollectionTab(ctk.CTkFrame):
             ("type", "Type", 170, "w", True), ("set", "Set", 52, "center", False),
             ("num", "#", 48, "center", False), ("foil", "Foil", 44, "center", False),
             ("cond", "Cond.", 54, "center", False), ("binder", "Binder", 100, "w", False),
-            ("decks", "In decks", 84, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True)
+            ("decks", "In decks", 70, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True,
+            optional=("type",))
         self.table.pack(fill="both", expand=True)
         self.table.on_select(self.on_select)
         tree = self.table.tree
@@ -104,19 +105,20 @@ class CollectionTab(ctk.CTkFrame):
         self._drag = None
         self._toast_job = None
 
-        actions = ctk.CTkFrame(body, fg_color="transparent")
-        actions.pack(fill="x", pady=(12, 0))
-        T.button(actions, "−", lambda: self.bump(-1), width=40).pack(side="left")
-        T.button(actions, "+", lambda: self.bump(1), width=40).pack(side="left", padx=(6, 0))
-        T.button(actions, "Quantity…", self.change_quantity, width=86).pack(side="left", padx=6)
-        T.button(actions, "Move to binder…", self.move, width=130).pack(side="left")
+        actions = T.WrapRow(body)
+        actions.pack(side="bottom", fill="x", pady=(12, 0), before=self.table)   # (always in view)
+        left, right = actions.left, actions.right
+        T.button(left, "−", lambda: self.bump(-1), width=40).pack(side="left")
+        T.button(left, "+", lambda: self.bump(1), width=40).pack(side="left", padx=(6, 0))
+        T.button(left, "Quantity…", self.change_quantity, width=86).pack(side="left", padx=6)
+        T.button(left, "Move to binder…", self.move, width=130).pack(side="left")
         self.cond = tk.StringVar(value="NM")
-        T.segmented(actions, CONDITIONS, self.cond, command=self.set_condition, height=36).pack(side="left", padx=6)
-        T.button(actions, "Remove", self.remove, danger=True, width=80).pack(side="left")
-        T.button(actions, "Export CSV", self.export_csv, width=100).pack(side="right")
-        T.button(actions, "Import CSV", self.import_csv, width=100).pack(side="right", padx=(0, 6))
-        T.button(actions, "Update prices", self.update_prices, width=120).pack(side="right", padx=6)
-        T.button(actions, "Re-check tags", self.retag, width=110).pack(side="right")
+        T.segmented(left, CONDITIONS, self.cond, command=self.set_condition, height=34).pack(side="left", padx=6)
+        T.button(left, "Remove", self.remove, danger=True, width=80).pack(side="left")
+        T.button(right, "Export CSV", self.export_csv, width=100).pack(side="right")
+        T.button(right, "Import CSV", self.import_csv, width=100).pack(side="right", padx=(0, 6))
+        T.button(right, "Update prices", self.update_prices, width=120).pack(side="right", padx=6)
+        T.button(right, "Re-check tags", self.retag, width=110).pack(side="right")
 
         sbody = ctk.CTkFrame(side, fg_color="transparent")
         sbody.pack(fill="both", expand=True, padx=18, pady=18)
@@ -595,6 +597,7 @@ class ImportWindow(ctk.CTkToplevel):
         self.title("Import CSV")
         self.geometry("520x420")
         self.configure(fg_color=T.BG)
+        T.keep_on_screen(self)
         self.transient(tab.winfo_toplevel())
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=22, pady=20)

@@ -51,7 +51,8 @@ class UndoLog:
 
     @contextlib.contextmanager
     def step(self, label: str):
-        """Everything done inside is one step to undo. (Steps inside steps are part of the outer one.)"""
+        """Everything done inside is one step to undo, saved in one go at the end; if something goes
+        wrong halfway, none of it is kept. (Steps inside steps are part of the outer one.)"""
         if self.depth:
             self.depth += 1
             try:
@@ -59,13 +60,18 @@ class UndoLog:
             finally:
                 self.depth -= 1
             return
+        self.db.commit()                # (so that a rollback only takes back this step)
         n = (self.db.execute("SELECT MAX(step) FROM undo_steps").fetchone()[0] or 0) + 1
         self.db.execute("UPDATE undo_state SET step=?, active=1", (n,))
         self.db.execute("INSERT INTO undo_steps VALUES (?, ?)", (n, label))
         self.depth = 1
         try:
             yield
-        finally:
+        except BaseException:
+            self.depth = 0
+            self.db.rollback()
+            raise
+        else:
             self.depth = 0
             self.db.execute("UPDATE undo_state SET active=0")
             if not self.db.execute("SELECT 1 FROM undo_log WHERE step=?", (n,)).fetchone():

@@ -137,13 +137,11 @@ class ScanList:
         self.save()
 
     def add_all_to(self, collection, binder_id: int) -> int:
-        """Put every card into the collection, then empty the list. Returns copies added."""
-        n = 0
-        for e in list(self.entries):
-            collection.add(e.card, foil=e.foil, quantity=e.quantity, condition=e.condition, binder_id=binder_id)
-            n += e.quantity
-            self.entries.remove(e)
-            self.save()                    # if something fails halfway, what's added is gone from the list
+        """Put every card into the collection in one go (one step to undo), then empty the list. If
+        it goes wrong, nothing was added and the list is as it was. Returns copies added."""
+        n = self.copies
+        collection.add_many([(e.card, e.foil, e.quantity, e.condition, binder_id) for e in self.entries])
+        self.clear()
         return n
 
     # --------------------------------------------------------------- storage

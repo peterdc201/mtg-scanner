@@ -1,5 +1,6 @@
 """The window can be minimized, resized and messed about with: nothing breaks, nothing is scanned
 while it's minimized, the layout fits a small window, and pop-up windows stay on the screen."""
+import sys
 import time
 
 import customtkinter as ctk
@@ -92,19 +93,24 @@ def test_the_layout_fits_a_small_window(app):
     root = app.root
     root.geometry("1460x900")
     pump(root, 1)
-    assert app._preview[0] == G.PREVIEW_W and app.card_view.image_size == (250, 348)
+    scale = ctk.ScalingTracker.get_window_scaling(root)
+    # (Windows doesn't make a window bigger than the screen: GitHub's test PCs have a small one)
+    full = root.winfo_width() >= 1460 * scale - 4 and root.winfo_height() >= 900 * scale - 4
+    assert full or sys.platform == "win32"
+    if full:
+        assert app._preview[0] == G.PREVIEW_W and app.card_view.image_size == (250, 348)
     w, h = G.MIN_WINDOW
     root.geometry(f"{w}x{h}")
     pump(root, 1)
     assert app._preview[0] < G.PREVIEW_W and app.card_view.image_size[1] < 348
-    scale = ctk.ScalingTracker.get_window_scaling(root)
     # what matters most is still in the window: the buttons under the card and the camera
     bottom = root.winfo_rooty() + h * scale
     for button in (app.add_btn, app.index_btn):
         assert button.winfo_rooty() + button.winfo_height() <= bottom + 2, f"{button.cget('text')} is cut off"
-    root.geometry("1460x900")
-    pump(root, 1)
-    assert app._preview[0] == G.PREVIEW_W and app.card_view.image_size == (250, 348)
+    if full:
+        root.geometry("1460x900")
+        pump(root, 1)
+        assert app._preview[0] == G.PREVIEW_W and app.card_view.image_size == (250, 348)
 
 
 def test_resizing_about_and_switching_tabs_breaks_nothing(app, tmp_path):

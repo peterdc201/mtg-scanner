@@ -178,7 +178,9 @@ def read_csv(path: Path) -> ParsedFile:
 
     def get(row, fld):
         i = cols.get(fld)
-        return row[i].strip() if i is not None and i < len(row) else ""
+        text = row[i].strip() if i is not None and i < len(row) else ""
+        # ("'+2 Mace": the ' is only there to keep spreadsheets from reading it as a formula)
+        return text[1:] if re.match(r"'[+-]\d", text) else text
 
     out, skipped, lists, binders = [], 0, 0, []
     for n, row in enumerate(rows[head_at + 1:], start=head_at + 2):

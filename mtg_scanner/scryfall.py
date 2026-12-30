@@ -67,17 +67,27 @@ class PrintingsKept:
 
     def __init__(self, path: Path):
         self._lock = threading.Lock()
+        self._puts = 0
         try:
             self.db = self._open(path)
+        except sqlite3.OperationalError:         # (in use, or can't be opened: do without this time)
+            self.db = self._open(":memory:")
         except sqlite3.DatabaseError:            # damaged: it's only a copy, start again
-            Path(path).unlink(missing_ok=True)
-            self.db = self._open(path)
+            try:
+                Path(path).unlink(missing_ok=True)
+                self.db = self._open(path)
+            except (OSError, sqlite3.Error):
+                self.db = self._open(":memory:")
 
     @staticmethod
     def _open(path) -> sqlite3.Connection:
         db = sqlite3.connect(str(path), check_same_thread=False)
-        db.execute("CREATE TABLE IF NOT EXISTS prints (url TEXT PRIMARY KEY, at REAL, data BLOB)")
-        db.execute("SELECT COUNT(*) FROM prints").fetchone()
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS prints (url TEXT PRIMARY KEY, at REAL, data BLOB)")
+            db.execute("SELECT COUNT(*) FROM prints").fetchone()
+        except sqlite3.Error:
+            db.close()                           # (Windows can't delete a file that's still open)
+            raise
         return db
 
     def get(self, url: str) -> tuple[float, list[dict]] | None:
@@ -93,8 +103,10 @@ class PrintingsKept:
             try:
                 self.db.execute("INSERT OR REPLACE INTO prints VALUES (?, ?, ?)",
                                 (url, time.time(), zlib.compress(json.dumps(data).encode(), 6)))
-                self.db.execute("DELETE FROM prints WHERE url NOT IN "
-                                "(SELECT url FROM prints ORDER BY at DESC LIMIT ?)", (PRINTS_KEPT,))
+                if self._puts % 100 == 0:        # (tidied now and then, not every time)
+                    self.db.execute("DELETE FROM prints WHERE url NOT IN "
+                                    "(SELECT url FROM prints ORDER BY at DESC LIMIT ?)", (PRINTS_KEPT,))
+                self._puts += 1
                 self.db.commit()
             except sqlite3.Error:
                 pass                             # (only a copy: it's asked again next time)
@@ -207,13 +219,13 @@ class Scryfall:
             return kept[1]
         try:
             resp = self._get(url)
-        except (requests.RequestException, RateLimited):
+            data = (resp.json().get("data") if resp.status_code == 200 else None) or None
+        except (requests.RequestException, RateLimited, ValueError):
             if kept is not None:
                 return kept[1]
             raise
-        if resp.status_code != 200:
+        if data is None:
             return kept[1] if kept is not None else [card]
-        data = resp.json().get("data") or [card]
         self.printings.put(url, data)
         return data
 

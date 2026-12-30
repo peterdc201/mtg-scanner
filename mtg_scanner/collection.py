@@ -260,16 +260,15 @@ class Collection:
                FROM binders b LEFT JOIN cards c ON c.binder_id = b.id
                GROUP BY b.id ORDER BY b.id = 1 DESC, b.name COLLATE NOCASE""").fetchall()
 
+    # (the methods marked @undoable don't commit: the step does, once, when it's finished)
     @undoable(lambda self, name: f"the new binder {name.strip()}")
     def add_binder(self, name: str) -> int:
         cur = self.db.execute("INSERT INTO binders (name, created_at) VALUES (?, ?)", (name.strip(), _now()))
-        self.db.commit()
         return cur.lastrowid
 
     @undoable("renaming the binder")
     def rename_binder(self, binder_id: int, name: str) -> None:
         self.db.execute("UPDATE binders SET name=? WHERE id=?", (name.strip(), binder_id))
-        self.db.commit()
 
     @undoable("deleting the binder")
     def delete_binder(self, binder_id: int) -> None:
@@ -279,26 +278,19 @@ class Collection:
         for r in self.db.execute("SELECT id, quantity FROM cards WHERE binder_id=?", (binder_id,)).fetchall():
             self.move(r["id"], MAIN_BINDER, r["quantity"])
         self.db.execute("DELETE FROM binders WHERE id=?", (binder_id,))
-        self.db.commit()
 
     # --------------------------------------------------------------- cards
     @undoable(lambda self, card, *a, **k: f"adding {card.get('name', 'a card')}")
     def add(self, card: dict, foil: bool = False, quantity: int = 1,
             condition: str = "NM", binder_id: int = MAIN_BINDER) -> int:
-        row_id = self._add(card, foil, quantity, condition, binder_id)
-        self.db.commit()
-        return row_id
+        return self._add(card, foil, quantity, condition, binder_id)
 
-    @undoable(lambda self, items: f"adding {len(items)} cards" if hasattr(items, "__len__") else "adding cards")
+    @undoable(lambda self, items: "adding cards" if not hasattr(items, "__len__") else
+              f"adding {items[0][0].get('name', 'a card')}" if len(items) == 1 else f"adding {len(items)} cards")
     def add_many(self, items) -> None:
         """Add many cards in one go: [(card, foil, quantity, condition, binder_id)]."""
-        try:
-            for card, foil, quantity, condition, binder_id in items:
-                self._add(card, foil, quantity, condition, binder_id)
-            self.db.commit()
-        except Exception:
-            self.db.rollback()
-            raise
+        for card, foil, quantity, condition, binder_id in items:
+            self._add(card, foil, quantity, condition, binder_id)
 
     def _add(self, card: dict, foil: bool, quantity: int, condition: str, binder_id: int) -> int:
         now = _now()
@@ -337,14 +329,12 @@ class Collection:
                             f"SELECT ?, ?, {_CARD_COLS} FROM cards WHERE id=?", (binder_id, qty, row_id))
         self.db.execute("UPDATE cards SET quantity = quantity - ? WHERE id=?", (qty, row_id))
         self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
-        self.db.commit()
 
     @undoable(lambda self, row_id, delta: f"{'adding' if delta > 0 else 'removing'} {_row_name(self, row_id)}")
     def change_quantity(self, row_id: int, delta: int) -> None:
         self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
                         (delta, _now(), row_id))
         self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
-        self.db.commit()
 
     @undoable(lambda self, row_id, q: f"the quantity of {_row_name(self, row_id)}")
     def set_quantity(self, row_id: int, quantity: int) -> None:
@@ -353,17 +343,14 @@ class Collection:
             self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
         else:
             self.db.execute("UPDATE cards SET quantity=?, updated_at=? WHERE id=?", (quantity, _now(), row_id))
-        self.db.commit()
 
     @undoable(lambda self, row_id, c: f"the condition of {_row_name(self, row_id)}")
     def set_condition(self, row_id: int, condition: str) -> None:
         self.db.execute("UPDATE cards SET condition=? WHERE id=?", (condition, row_id))
-        self.db.commit()
 
     @undoable(lambda self, row_id: f"removing {_row_name(self, row_id)}")
     def delete(self, row_id: int) -> None:
         self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
-        self.db.commit()
 
     @locked
     def owned(self, name: str, scryfall_id: str = "") -> tuple[list[tuple[str, int]], int]:
@@ -381,7 +368,7 @@ class Collection:
 
     @locked
     def list(self, search: str = "", sort: str = "name", binder_id: int | None = None,
-             tag: str | None = None) -> list[sqlite3.Row]:
+             tag: str | None = None, limit: int = -1) -> list[sqlite3.Row]:
         sorts = {
             "name": "c.name COLLATE NOCASE",
             "set": "c.set_code, CAST(c.collector_number AS INTEGER)",
@@ -408,8 +395,8 @@ class Collection:
                          WHERE d.built = 1 AND dc.name = c.name COLLATE NOCASE) AS in_decks
                 FROM cards c JOIN binders b ON b.id = c.binder_id
                 WHERE {where}
-                ORDER BY {sorts.get(sort, sorts['name'])}""",  # nosec B608 - WHERE/ORDER BY built from fixed strings
-            args).fetchall()
+                ORDER BY {sorts.get(sort, sorts['name'])} LIMIT ?""",  # nosec B608 - WHERE/ORDER BY built from fixed strings
+            [*args, limit]).fetchall()
 
     @locked
     def totals(self, binder_id: int | None = None) -> tuple[int, int, float]:

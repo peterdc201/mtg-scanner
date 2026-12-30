@@ -6,7 +6,9 @@ back the newest copy that is still good.
 """
 from __future__ import annotations
 
+import shutil
 import sqlite3
+import tempfile
 import time
 from datetime import date
 from pathlib import Path
@@ -30,6 +32,7 @@ def elsewhere(chosen: str | Path | None) -> Path | None:
 def _copy(db: sqlite3.Connection, dest: Path, lock=None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
+    tmp.unlink(missing_ok=True)                 # (left over from a copy that was cut short)
     out = sqlite3.connect(str(tmp))
     try:
         if lock is not None:
@@ -64,10 +67,18 @@ def to_folder(db: sqlite3.Connection, chosen: str | Path, lock=None, again: bool
     dest = dest_dir / f"collection-{date.today().isoformat()}.db"
     if dest.exists() and not again:
         return None
-    try:
-        _copy(db, dest, lock)
-    except sqlite3.Error as e:                 # (a full or read-only drive)
-        raise OSError(str(e)) from e
+    # copied on this PC first (quick, and the collection is only held for that), then to the folder:
+    # a slow USB stick or cloud drive never keeps the window waiting
+    with tempfile.TemporaryDirectory(prefix="mtg-backup-") as here:
+        local = Path(here) / dest.name
+        try:
+            _copy(db, local, lock)
+        except sqlite3.Error as e:
+            raise OSError(str(e)) from e
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        part = dest.with_suffix(".part")
+        shutil.copyfile(local, part)
+        part.replace(dest)
     for old in sorted(dest_dir.glob("collection-*.db"))[:-KEEP_ELSEWHERE]:
         old.unlink(missing_ok=True)
     return dest

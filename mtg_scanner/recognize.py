@@ -420,6 +420,11 @@ class Recognizer:
             if p_ill == ill and small and "paper" in (p.get("games") or ["paper"]):
                 out.append(Candidate(f"{p['id']}:{face}", p["id"], p_name or name, p.get("set", ""),
                                      p.get("collector_number", ""), small, 0.0))
+        if out and all(c.scryfall_id != best.scryfall_id for c in out):
+            # (a basic land has more printings than Scryfall lists at once: the matched one counts too)
+            out.insert(0, Candidate(best.key, best.scryfall_id, best.name, card.get("set", ""),
+                                    card.get("collector_number", ""),
+                                    best.normal_url.replace("/normal/", "/small/", 1), 0.0))
         self._same_art[ill] = out
         while len(self._same_art) > 500:
             self._same_art.popitem(last=False)

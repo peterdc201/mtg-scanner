@@ -5,6 +5,7 @@ words for conditions, finishes and languages). Plain UTF-8 with LF line ends, as
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -33,8 +34,14 @@ _ARCHIDEKT_LANG = {"en": "EN", "es": "ES", "fr": "FR", "de": "DE", "it": "IT", "
 _MANABOX_LANG = {"zhs": "zh_CN", "zht": "zh_TW"}
 
 
+_HARMLESS = re.compile(r"[+-]\d+ [A-Za-z][A-Za-z' ,-]*")     # the card "+2 Mace": not a formula
+
+
 def _safe(value):
-    """Stop spreadsheet apps treating a cell as a formula (CSV injection)."""
+    """Stop spreadsheet apps treating a cell as a formula (CSV injection). (A real card's name must
+    stay as it is, or the other app can't find the card.)"""
+    if isinstance(value, str) and _HARMLESS.fullmatch(value):
+        return value
     if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + value
     return value

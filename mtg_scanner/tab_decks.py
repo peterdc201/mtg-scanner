@@ -1,6 +1,7 @@
 """Decks tab: deck list, deck contents with availability, and an 'add cards' panel."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 import tkinter as tk
@@ -445,7 +446,7 @@ class DecksTab(ctk.CTkFrame):
         if not deck:
             return
         path = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text", "*.txt")],
-                                            initialfile=f"{deck['name']}.txt")
+                                            initialfile=f"{_file_name(deck['name'])}.txt")
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self.decks.export_text(self.deck_id))
@@ -467,7 +468,7 @@ class DecksTab(ctk.CTkFrame):
 
         def save(box, win):
             path = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text", "*.txt")],
-                                                initialfile=f"{deck['name']} - missing.txt", parent=win)
+                                                initialfile=f"{_file_name(deck['name'])} - missing.txt", parent=win)
             if path:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(box.get("1.0", "end"))
@@ -550,7 +551,7 @@ class DecksTab(ctk.CTkFrame):
         if not r:
             return
         if iid.startswith("c:"):
-            self.preview.show(row_to_card(r), f"Own {r['owned']} · {r['free']} free")
+            self.preview.show(row_to_card(self.decks.owned_row(r["name"]) or r), f"Own {r['owned']} · {r['free']} free")
             return
 
         def work():
@@ -587,6 +588,11 @@ class DecksTab(ctk.CTkFrame):
                 self.decks.add_card(deck_id, card, 1, board)
                 T.from_thread(self._changed)
         threading.Thread(target=work, daemon=True).start()
+
+
+def _file_name(name: str) -> str:
+    """A deck's name as a file name (Windows won't open the Save window for "Esper / Control")."""
+    return re.sub(r'[\\/:*?"<>|]+', "-", name).strip(" .") or "deck"
 
 
 def _clipboard(root) -> str:

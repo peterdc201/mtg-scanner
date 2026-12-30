@@ -199,7 +199,9 @@ class VisualIndex:
     def __init__(self, path: Path):
         try:
             self.db = self._open(path)
-        except sqlite3.DatabaseError:
+        except sqlite3.DatabaseError as e:
+            if "locked" in str(e):       # in use by another copy of the app: nothing wrong with it
+                raise
             # damaged (e.g. the PC went off while it was being written): it can always be built
             # again, so it's put aside and the app starts with an empty one
             path = Path(path)

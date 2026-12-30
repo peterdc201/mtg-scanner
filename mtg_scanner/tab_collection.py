@@ -1,6 +1,7 @@
 """Collection tab: binders, searchable card table, card preview."""
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from datetime import date
@@ -83,7 +84,8 @@ class CollectionTab(ctk.CTkFrame):
         tools.pack(fill="x", pady=(14, 8))
         self.search = T.entry(tools, "Search name, set or type…", width=120)
         self.search.pack(side="left", fill="x", expand=True)
-        self.search.bind("<KeyRelease>", lambda e: self.refresh())
+        self._search_job = None
+        self.search.bind("<KeyRelease>", lambda e: self._search_soon())
         T.section(tools, "Tag").pack(side="left", padx=(14, 6))
         self.tag = tk.StringVar(value=ANY_TAG)
         self.tag_menu = T.option_menu(tools, [ANY_TAG, *ALL_TAGS], self.tag,
@@ -154,9 +156,17 @@ class CollectionTab(ctk.CTkFrame):
 
     def prices_changed(self) -> None:
         self.table.tree.heading("price", text=self.app.prices.code)
-        self.chart.refresh()
+
+    def _search_soon(self) -> None:
+        """Search once you stop typing for a moment (not at every letter: slow with thousands of cards)."""
+        if self._search_job:
+            self.after_cancel(self._search_job)
+        self._search_job = self.after(180, self.refresh)
 
     def refresh(self) -> None:
+        if self._search_job:
+            self.after_cancel(self._search_job)
+            self._search_job = None
         binders = self.col.binders()
         self.binder_ids = {ALL: None, **{b["name"]: b["id"] for b in binders}}
         if self.binder.get() not in self.binder_ids:
@@ -574,8 +584,8 @@ class CollectionTab(ctk.CTkFrame):
 
         def work():
             try:
-                n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: self.after(
-                    0, lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
+                n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: T.from_thread(
+                    lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
                 T.from_thread(lambda: finished(n))
             except Exception as e:
                 T.from_thread(lambda msg=str(e): failed(msg))
@@ -616,7 +626,7 @@ class CollectionTab(ctk.CTkFrame):
             return
         fmt = csv_export.BY_NAME[got["fmt"]]
         binder = self.binder.get()
-        name = "all" if self.current_binder() is None else binder.replace(" ", "_").lower()
+        name = "all" if self.current_binder() is None else re.sub(r'[\\/:*?"<>|\s]+', "_", binder).lower()
         path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")],
                                             initialfile=f"mtg_{name}_{fmt.name.replace(' ', '_').lower()}.csv")
         if not path:
@@ -698,7 +708,7 @@ class ImportWindow(ctk.CTkToplevel):
         row.pack(side="bottom", fill="x")
         self.go = T.button(row, "Import", self.start, primary=True, width=110)
         self.go.pack(side="right")
-        self.close_btn = T.button(row, "Cancel", self.destroy, width=90)
+        self.close_btn = T.button(row, "Cancel", self._close, width=90)
         self.close_btn.pack(side="left")
         self._cancel = False
         self.protocol("WM_DELETE_WINDOW", self._close)

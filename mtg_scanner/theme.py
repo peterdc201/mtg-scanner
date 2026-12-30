@@ -325,6 +325,8 @@ class Table(ctk.CTkFrame):
         self._optional = tuple(optional)
         self._hidden: tuple = ()
         self.tree.bind("<Configure>", self._fit_columns, add="+")
+        self._quiet = 0                  # selections being put back (see reselect)
+        self.tree.bind("<<Reselected>>", self._reselected)
         for tag, kw in {"odd": {"background": PANEL}, "even": {"background": STRIPE},
                         "header": {"background": PANEL, "foreground": MUTED, "font": (_family, 10, "bold")},
                         "ok": {"foreground": OK}, "warn": {"foreground": BUSY},
@@ -397,8 +399,22 @@ class Table(ctk.CTkFrame):
             self.tree.selection_set(str(iid))
             self.tree.see(str(iid))
 
+    def reselect(self, iids) -> None:
+        """After refilling the table: select the same rows again, without it counting as a click
+        (on_select isn't called: nobody picked anything)."""
+        self._quiet += 1
+        alive = [str(i) for i in iids if self.tree.exists(str(i))]
+        if alive:
+            self.tree.selection_set(alive)
+            self.tree.see(alive[0])
+        # (the table says "selected" a moment later: this marker comes right behind it)
+        self.tree.event_generate("<<Reselected>>", when="tail")
+
+    def _reselected(self, _event) -> None:
+        self._quiet = max(0, self._quiet - 1)
+
     def on_select(self, fn):
-        self.tree.bind("<<TreeviewSelect>>", lambda e: fn())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: None if self._quiet else fn())
 
     def on_double(self, fn):
         self.tree.bind("<Double-1>", lambda e: fn())

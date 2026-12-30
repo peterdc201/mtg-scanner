@@ -1,4 +1,5 @@
 """The window shows at once, even with a webcam that's slow to open; Ctrl+Z undoes from the keyboard."""
+import threading
 import time
 
 import test_app
@@ -12,18 +13,22 @@ app = test_app.app
 
 
 class SlowWebcam(Webcam):
+    go = threading.Event()
+
     def __init__(self, *a):
-        time.sleep(1.5)                       # (some webcams take seconds to open)
+        self.go.wait(60)                      # (some webcams take seconds to open)
         super().__init__(*a)
 
 
 def test_a_slow_webcam_doesnt_hold_up_the_window(app, tk_root, tmp_path, monkeypatch):
     app.camera.release()
     monkeypatch.setattr(C.cv2, "VideoCapture", SlowWebcam)
+    SlowWebcam.go.clear()
     t = time.perf_counter()
     a = G.App(tk_root, tmp_path / "data2", ollama_url="http://127.0.0.1:9")
-    assert time.perf_counter() - t < 1.4                       # (didn't wait for the camera)
-    assert not a.camera.is_open()
+    pump(tk_root, 0.3)
+    assert time.perf_counter() - t < 50 and not a.camera.is_open()   # the window didn't wait for the camera
+    SlowWebcam.go.set()
     assert pump(tk_root, 6, until=lambda: a.camera.is_open())  # it's there a moment later
     assert pump(tk_root, 3, until=lambda: a._camera_choices)   # and then the Camera menu is filled
     a.camera.release()

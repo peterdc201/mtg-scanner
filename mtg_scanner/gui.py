@@ -17,6 +17,7 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 import cv2
+import requests
 from PIL import Image
 
 from . import backups, copies, crashlog, setup_ai, updater, window_icon
@@ -84,6 +85,15 @@ def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def _clean_controls(d: dict) -> dict:
+    """One webcam's controls: numbers, on/off or nothing. "_original" holds the same: the values the
+    webcam had before anything was set by hand (for Reset)."""
+    out = {c: x for c, x in d.items() if isinstance(c, str) and (_number(x) or isinstance(x, bool) or x is None)}
+    if isinstance(d.get("_original"), dict):
+        out["_original"] = _clean_controls({k: x for k, x in d["_original"].items() if k != "_original"})
+    return out
+
+
 def clean_settings(data) -> dict:
     """The settings file as read, with anything of the wrong kind left out (a damaged or hand-edited
     file must never stop the app from starting: what's left out just goes back to normal)."""
@@ -112,8 +122,8 @@ def clean_settings(data) -> dict:
                 out[k] = pic
         elif k in ("camera_manual", "camera_tuning"):      # {webcam name: {control: value}}
             if isinstance(v, dict):
-                out[k] = {name: {c: x for c, x in d.items() if isinstance(c, str) and (_number(x) or isinstance(x, bool) or x is None)}
-                          for name, d in v.items() if isinstance(name, str) and isinstance(d, dict)}
+                out[k] = {name: _clean_controls(d) for name, d in v.items()
+                          if isinstance(name, str) and isinstance(d, dict)}
         elif k == "printings":                             # {card name: set code}
             if isinstance(v, dict):
                 out[k] = {n: x for n, x in v.items() if isinstance(n, str) and isinstance(x, str)}
@@ -202,7 +212,7 @@ class App:
         else:
             # opened in the background (a webcam can take a few seconds), so the window shows at once
             self.camera = _NoCamera(start_cam)
-            self._opening = threading.Thread(target=self._open_first_camera, args=(start_cam,),
+            self._opening = threading.Thread(target=self._open_first_camera, args=(start_cam, self.camera),
                                              name="camera-open", daemon=True)
             self._opening.start()
         self._camera_choices: dict[str, int] = {}
@@ -230,6 +240,7 @@ class App:
         root.configure(fg_color=BG_COLOR)
         self._build_header(reader_name)
         self.pages = {}
+        self._stale: set[str] = set()         # tabs to refresh when they're next opened
         self.pages["Scan"] = self._build_scan_tab()
         self.pages["Collection"] = CollectionTab(root, self)
         self.pages["Decks"] = DecksTab(root, self)
@@ -452,6 +463,9 @@ class App:
 
     def show_tab(self, name: str) -> None:
         self.tab.set(name)
+        if name in self._stale:
+            self._stale.discard(name)
+            self.pages[name].refresh()
         for n, page in self.pages.items():
             if n == name:
                 page.grid(row=1, column=0, sticky="nsew", padx=24, pady=(0, 24))
@@ -459,13 +473,18 @@ class App:
                 page.grid_remove()
 
     def data_changed(self, retag: bool = True) -> None:
-        """Something in the collection or decks changed: refresh every view."""
+        """Something in the collection or decks changed: refresh what's on screen now, and the other
+        tabs when they're opened (with thousands of cards that takes too long for every scan)."""
         self.refresh_recent()
-        self.pages["Collection"].refresh()
-        self.pages["Decks"].refresh()
+        for name in ("Collection", "Decks"):
+            if self.tab.get() == name:
+                self._stale.discard(name)
+                self.pages[name].refresh()
+            else:
+                self._stale.add(name)
         self._show_undo()
-        if getattr(self, "current_card", None) is not None:
-            self._show_owned(self.current_card)           # (just added, or undone)
+        if self.card_view.card is not None:
+            self._show_owned(self.card_view.card)         # (just added, or undone)
         if retag and hasattr(self, "tagger"):
             # New cards get tagged a few seconds later, so a stack of scans is done in one go.
             if self._tag_job:
@@ -665,7 +684,7 @@ class App:
             ("name", "Name", 140, "w", True), ("set", "Set", 46, "center", False),
             ("foil", "✦", 26, "center", False), ("price", self.prices.code, 58, "e", False)], multi=True)
         self.list_table.pack(fill="both", expand=True)
-        self.list_table.tree.bind("<<TreeviewSelect>>", lambda e: self._list_selected())
+        self.list_table.on_select(self._list_selected)
         self.list_table.tree.bind("<Delete>", lambda e: self._list_remove())
         self.list_table.tree.bind("<BackSpace>", lambda e: self._list_remove())
         la = ctk.CTkFrame(self.list_frame, fg_color="transparent")
@@ -725,7 +744,7 @@ class App:
         bid = self._binder_id()
         keep = self.recent.selected()
         self.recent.clear()
-        for r in self.collection.list(sort="added", binder_id=bid)[:200]:
+        for r in self.collection.list(sort="added", binder_id=bid, limit=200):
             price = self.prices.number(r["unit_price"])
             self.recent.add(r["id"], (r["quantity"], r["name"] + ("  ✦" if r["foil"] else ""), r["set_code"], price))
         if keep:
@@ -762,21 +781,21 @@ class App:
             t = time.localtime(s.at)
             when = time.strftime("%H:%M" if time.strftime("%Y-%m-%d", t) == today else "%d %b", t)
             self.history_table.add(s.id, (when, s.card.get("name", "?"), (s.card.get("set") or "").upper()))
-        if keep and self.history.get(keep):
-            self.history_table.select(keep)
+        if keep:
+            self.history_table.reselect([keep])      # (not a click: the card just scanned stays up)
 
     def _history_selected(self) -> None:
         s = self.history.get(self.history_table.selected() or "")
         if not s:
             return
         path = self.history.photo_path(s)
-        if path:
-            try:
-                pic = Image.open(path)
+        try:
+            with Image.open(path) as pic:
                 pic.thumbnail((60, 84))
-                self._set_image(self.history_photo, "history", T.rounded(pic, 4, bg=T.PANEL))
-            except (OSError, ValueError):
-                self.history_photo.configure(image=None, text="")
+                small = T.rounded(pic, 4, bg=T.PANEL)
+        except (OSError, ValueError, AttributeError, TypeError):      # (no photo, or damaged)
+            small = Image.new("RGB", (60, 84), T.SURFACE)
+        self._set_image(self.history_photo, "history", small)
         when = time.strftime("%d %b %H:%M", time.localtime(s.at))
         self.history_how.configure(text=f"{when} · {s.how or 'Scanned'}.\nShown again on the left: add it, or "
                                         "pick another printing if it was wrong.")
@@ -818,10 +837,7 @@ class App:
             self.list_table.add(e.id, ("⚠" if e.unsure else "", e.quantity, e.name.split(" // ")[0],
                                        (e.card.get("set") or "").upper(), "✦" if e.foil else "",
                                        self.prices.number(price)), tags=("warn",) if e.unsure else ())
-        alive = [str(i) for i in keep if self.scan_list.get(i)]
-        if alive:
-            self.list_table.tree.selection_set(alive)
-            self.list_table.tree.see(alive[0])
+        self.list_table.reselect(keep)
         n, unsure = self.scan_list.copies, sum(e.quantity for e in self.scan_list.entries if e.unsure)
         self.list_count.configure(text=(f"{n} card{'s' if n != 1 else ''}" + (f" · ⚠ {unsure} to check" if unsure else ""))
                                   if n else "empty")
@@ -898,13 +914,8 @@ class App:
             ok_text="Find")
         if not res:
             return
-        try:
-            card = self.scryfall.named(res["name"], res.get("set") or None)
-        except ScryfallError as err:
-            messagebox.showerror("Scryfall", str(err))
-            return
+        card = self._find_by_name(res)
         if not card:
-            self.set_status(f"No match for “{res['name']}”.", "error")
             return
         new = self.scan_list.update(e.id, card=card)
         self._after_list_edit([new.id])
@@ -918,7 +929,7 @@ class App:
             self._show_owned(None)
             self._show_sets(None)
         self.refresh_list(select)
-        if select and len(select) == 1:
+        if (select and len(select) == 1) or self._list_ids() == [self.current_entry]:
             self._list_selected()
 
     def add_all(self) -> None:
@@ -1026,7 +1037,7 @@ class App:
         return index if isinstance(index, int) and 0 <= index < 64 else 0
 
     # ------------------------------------------------------- camera choice
-    def _open_first_camera(self, index: int) -> None:
+    def _open_first_camera(self, index: int, stand_in) -> None:
         """(background) The camera used last time, opened as the window starts."""
         try:
             name = camera_names().get(index)
@@ -1034,11 +1045,14 @@ class App:
         except Exception:
             crashlog.write("camera", *sys.exc_info())
             cam = _NoCamera(index)
-        self._post_ui(lambda: self._first_camera_open(cam))
+        if self.camera is not stand_in:          # (another camera was picked meanwhile)
+            cam.release()
+            return
+        self._post_ui(lambda: self._first_camera_open(cam, stand_in))
 
-    def _first_camera_open(self, cam) -> None:
-        if not isinstance(self.camera, _NoCamera) or self.camera.index != cam.index:
-            cam.release()                        # (another camera was picked meanwhile)
+    def _first_camera_open(self, cam, stand_in) -> None:
+        if self.camera is not stand_in:
+            cam.release()
             return
         self.camera = cam
         self._feed_ok = time.monotonic()
@@ -1096,6 +1110,9 @@ class App:
         old = self.camera
 
         def work():
+            opening = getattr(self, "_opening", None)
+            if opening is not None:
+                opening.join(timeout=20)     # (some webcams can't be opened twice at once)
             old.release()
             name = camera_names().get(index) or label
             cam = Camera(index, self._tuning_for(name), self._manual_for(name, index))
@@ -1614,8 +1631,8 @@ class App:
                     where = backups.folder(self.data_dir) / f"collection-{date.today().isoformat()}.db"
                     backups._copy(self.collection.db, where, self.collection.lock)
                 ok, msg = True, f"Backed up to {where}"
-            except OSError as e:
-                ok, msg = False, f"Couldn't back up to {chosen}: {e.strerror or e}"
+            except (OSError, sqlite3.Error) as e:
+                ok, msg = False, f"Couldn't back up to {chosen or 'this PC'}: {getattr(e, 'strerror', None) or e}"
             self._post_ui(lambda: (self.set_status(msg, "ok" if ok else "error"), done and done(ok, msg)))
         threading.Thread(target=work, name="backup", daemon=True).start()
 
@@ -1859,7 +1876,7 @@ class App:
         self.recognizer.detect_foil = bool(on)
 
     def _can_recognise(self) -> bool:
-        return self.ai_for_scanning() is not None or self.visual_index.count() > 0
+        return self.ai_for_scanning() is not None or self._index_size() > 0
 
     def scan_now(self) -> None:
         if self.busy or self.last_frame is None:
@@ -2061,8 +2078,9 @@ class App:
     def choose_printing(self) -> None:
         if not self.current_card:
             return
+        card, entry = self.current_card, self.current_entry
         try:
-            prints = self.scryfall.prints_of(self.current_card)
+            prints = self.scryfall.prints_of(card)
         except Exception as e:
             messagebox.showerror("Scryfall", str(e))
             return
@@ -2099,7 +2117,7 @@ class App:
                                         "Pick another printing, or English.", parent=win)
                     return
             win.destroy()
-            self._use_printing(p)
+            self._use_printing(p, card, entry)
 
         for p in prints:
             txt = (f"{p.get('set', '').upper():<6}  #{p.get('collector_number', ''):<6}  "
@@ -2108,9 +2126,22 @@ class App:
                           fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT,
                           font=T.F(12), corner_radius=8).pack(fill="x", pady=1)
 
-    def _use_printing(self, p: dict) -> None:
-        """The printing picked for the card showing (Other printing, or a set button)."""
+    def _use_printing(self, p: dict, card: dict | None = None, entry: int | None = None) -> None:
+        """The printing picked for the card showing (Other printing, or a set button). card, entry:
+        what was showing when it was asked for: by now, that can be the next card scanned."""
         self.remember_printing(p)
+        if card is not None and (entry != self.current_entry
+                                 or (self.card_view.card or {}).get("id") != card.get("id")):
+            e = self.scan_list.get(entry) if entry is not None else None
+            if e is not None and e.card.get("id") == card.get("id"):
+                self.scan_list.update(entry, card=p)       # its own line in the list, not the new card's
+                self._after_list_edit()
+                self.set_status(f"Changed {card.get('name')} to {p.get('set', '').upper()} "
+                                f"#{p.get('collector_number', '')}.", "ok")
+            else:
+                self.set_status(f"Another card is showing by now, so it was left alone. Scan {card.get('name')} "
+                                "again to change its printing.", "info")
+            return
         if self.current_entry is not None and self.scan_list.get(self.current_entry):
             e = self.scan_list.update(self.current_entry, card=p)
             self._after_list_edit([e.id])
@@ -2138,7 +2169,7 @@ class App:
         """Buttons for the card's other printings (the same picture first): one click picks one."""
         for w in self.sets_row.winfo_children():
             w.destroy()
-        self._sets_for = card.get("id") if card else None
+        self._sets_for = job = object()                  # (only the newest job may fill the row)
         if not card or not card.get("prints_search_uri"):
             return
         want = card.get("id")
@@ -2156,13 +2187,13 @@ class App:
             paper.sort(key=lambda p: (art(p) != ill, p.get("released_at", "") and -int(
                 p.get("released_at", "0000")[:4] or 0)))
             try:
-                self._post_ui(lambda: self._fill_sets(want, card, paper))
+                self._post_ui(lambda: self._fill_sets(job, card, paper))
             except RuntimeError:
                 pass
         threading.Thread(target=work, name="sets", daemon=True).start()
 
-    def _fill_sets(self, want: str, card: dict, others: list[dict]) -> None:
-        if self._sets_for != want or not others:
+    def _fill_sets(self, job, card: dict, others: list[dict]) -> None:
+        if self._sets_for is not job or not others:
             return                                       # (another card is showing by now)
         def wide(text):                                  # (as theme.small_button sizes them)
             return max(34, len(text) * 8 + 14) + 4
@@ -2186,7 +2217,8 @@ class App:
                            self.choose_printing).pack(side="left", padx=(4, 0))
 
     def _quick_printing(self, p: dict) -> None:
-        lang = (self.current_card or {}).get("lang", "en")
+        card, entry = self.current_card or self.card_view.card or {}, self.current_entry
+        lang = card.get("lang", "en")
         if lang == "en" or p.get("lang") == lang:
             self._use_printing(p)
             return
@@ -2197,7 +2229,7 @@ class App:
             except Exception:
                 alt = None
             pick = with_english_prices(alt, p) if alt and alt.get("lang") == lang else p
-            self._post_ui(lambda: self._use_printing(pick))
+            self._post_ui(lambda: self._use_printing(pick, card, entry))
         threading.Thread(target=work, name="printing", daemon=True).start()
 
     def remember_printing(self, card: dict) -> None:
@@ -2220,16 +2252,25 @@ class App:
             ok_text="Find")
         if not res:
             return
+        card = self._find_by_name(res)
+        if card:
+            self.show_tab("Scan")
+            self.show_card(card)
+
+    def _find_by_name(self, res: dict) -> dict | None:
+        """The card typed into Add by name or Fix…; says so when it can't be found."""
         try:
             card = self.scryfall.named(res["name"], res.get("set") or None)
         except ScryfallError as e:
             messagebox.showerror("Scryfall", str(e))
-            return
-        if card:
-            self.show_tab("Scan")
-            self.show_card(card)
-        else:
+            return None
+        except requests.RequestException:
+            messagebox.showerror("Scryfall", "Couldn't reach Scryfall. Check your internet connection and "
+                                             "try again.")
+            return None
+        if not card:
             self.set_status(f"No match for “{res['name']}”.", "error")
+        return card
 
     def open_scryfall(self) -> None:
         url = (self.card_view.card or {}).get("scryfall_uri")

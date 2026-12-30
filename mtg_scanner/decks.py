@@ -108,7 +108,8 @@ class Decks:
 
     # ---------------------------------------------------------------- cards
     @locked
-    def add_fields(self, deck_id: int, fields: dict, quantity: int = 1, board: str = "main") -> None:
+    def add_fields(self, deck_id: int, fields: dict, quantity: int = 1, board: str = "main",
+                   commit: bool = True) -> None:
         """Add a card given stored fields (from card_fields() or a collection row)."""
         row = self.db.execute("SELECT id FROM deck_cards WHERE deck_id=? AND name=? COLLATE NOCASE AND board=?",
                               (deck_id, fields["name"], board)).fetchone()
@@ -120,17 +121,34 @@ class Decks:
             self.db.execute(f"INSERT INTO deck_cards ({', '.join(vals)}) "  # nosec B608 - our own column names
                             f"VALUES ({', '.join('?' * len(vals))})", tuple(vals.values()))
         self._touch(deck_id)
-        self.db.commit()
+        if commit:
+            self.db.commit()
 
     def add_card(self, deck_id: int, card: dict, quantity: int = 1, board: str = "main") -> None:
         """Add a card given a Scryfall card object."""
         self.add_fields(deck_id, card_fields(card), quantity, board)
 
     @locked
+    def add_cards(self, deck_id: int, cards: list[tuple[dict, int, str]]) -> None:
+        """Add many cards in one go: [(Scryfall card, quantity, board)]. All of them, or none."""
+        try:
+            for card, quantity, board in cards:
+                self.add_fields(deck_id, card_fields(card), quantity, board, commit=False)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    @locked
+    def owned_row(self, name: str) -> sqlite3.Row | None:
+        """The copy of this card you'd use: the cheapest printing you own in the chosen market."""
+        col = self.c.prices.market.col    # (fixed column names)
+        return self.db.execute(f"SELECT * FROM cards WHERE name=? COLLATE NOCASE "  # nosec B608
+                               f"ORDER BY {col} IS NULL, {col} LIMIT 1", (name,)).fetchone()
+
+    @locked
     def add_from_collection(self, deck_id: int, name: str, quantity: int = 1, board: str = "main") -> bool:
-        col = self.c.prices.market.col    # cheapest printing in the chosen market (fixed column names)
-        row = self.db.execute(f"SELECT * FROM cards WHERE name=? COLLATE NOCASE "  # nosec B608
-                              f"ORDER BY {col} IS NULL, {col} LIMIT 1", (name,)).fetchone()
+        row = self.owned_row(name)
         if not row:
             return False
         self.add_fields(deck_id, dict(row), quantity, board)
@@ -360,15 +378,15 @@ def import_decklist(decks: Decks, scryfall, deck_id: int, text: str) -> tuple[in
             by_name.setdefault(n.lower(), card)
         by_print[(card.get("set", ""), card.get("collector_number", ""))] = card
 
-    added, missing = 0, []
+    cards, missing = [], []
     for e in entries:
         card = None
         if e["set"] and e["number"]:
             card = by_print.get((e["set"].lower(), e["number"]))
         card = card or by_name.get(e["name"].lower())
         if card:
-            decks.add_card(deck_id, card, e["qty"], e["board"])
-            added += e["qty"]
+            cards.append((card, e["qty"], e["board"]))
         else:
             missing.append(e["name"])
-    return added, missing
+    decks.add_cards(deck_id, cards)
+    return sum(qty for _, qty, _ in cards), missing

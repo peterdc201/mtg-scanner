@@ -45,6 +45,15 @@ class ScanHistory:
                                     str(d.get("photo", ""))))
             except (ValueError, KeyError, TypeError):
                 continue                       # (a damaged line: the rest still count)
+        for s in out:
+            if Path(s.photo).name != s.photo:
+                s.photo = ""                   # (only ever a file in this folder)
+        if len(lines) > KEEP:                  # tidied at every start: a session is rarely long enough
+            self.entries = out
+            try:
+                self._trim()
+            except OSError:
+                pass                           # nosec B110 - tried again next start
         return out[-KEEP:]
 
     def add(self, photo, card: dict, how: str = "") -> Scan | None:

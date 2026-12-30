@@ -138,8 +138,22 @@ def pump(root, seconds: float, until=None) -> bool:
     threads hand their results to the window through it."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        root.after(50, root.quit)
+        due = time.monotonic() + 0.05
+
+        def stop():
+            # Again and again, until the loop has really stopped: on Windows, CustomTkinter draws the
+            # window before its loop starts, and a "quit" that comes during that is forgotten. (Said
+            # once, a slow PC then waited here forever.)
+            nonlocal timer
+            timer = root.after(10, stop)
+            if time.monotonic() >= due:
+                root.quit()
+        timer = root.after(10, stop)
         root.mainloop()
+        try:
+            root.after_cancel(timer)
+        except Exception:  # nosec B110 - the window was closed meanwhile
+            pass
         if until is not None and until():
             return True
     return until() if until is not None else True

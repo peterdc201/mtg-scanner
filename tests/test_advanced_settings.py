@@ -1,6 +1,7 @@
 """Settings → Advanced: the webcam's own controls (exposure, focus, …) and the picture options
 (upscale, sharpen, brightness, contrast). Hidden until "Show advanced settings" is ticked, kept per
 webcam, and put back the way they were when it's unticked."""
+import customtkinter as ctk
 import cv2
 import numpy as np
 import pytest
@@ -252,6 +253,11 @@ def test_zoom_on_the_camera_picture(app, knobs):
     pump(app.root, 1, until=lambda: app.last_frame is not None)
     full = app.last_frame.shape
     label = app.cam_label
+    # On a small screen (GitHub's Windows PCs) the picture is made smaller just after the start: measure
+    # it once that's done.
+    pump(app.root, 0.5)
+    assert pump(app.root, 5, until=lambda: app._layout_job is None and label.winfo_height() == round(
+        app._preview[1] * ctk.ScalingTracker.get_window_scaling(app.root)))
     w, h = label.winfo_width(), label.winfo_height()
 
     class Wheel:

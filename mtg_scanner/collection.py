@@ -1,13 +1,14 @@
 """SQLite-backed card collection, organised into binders."""
 from __future__ import annotations
 
-import csv
+import contextlib
 import functools
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .undo import UndoLog
 from .prices import Prices
 from .scryfall import back_image_url, card_text, image_url
 
@@ -120,21 +121,6 @@ _OLD_COLS = ("scryfall_id, name, set_code, set_name, collector_number, rarity, l
 _CARD_COLS = _OLD_COLS + ", keywords, back_image_url, price_eur_foil, price_tix"
 
 
-MANABOX_HEADER = ["Binder Name", "Binder Type", "Name", "Set code", "Set name", "Collector number", "Foil",
-                  "Rarity", "Quantity", "ManaBox ID", "Scryfall ID", "Purchase price", "Misprint", "Altered",
-                  "Condition", "Language", "Purchase price currency"]
-MANABOX_CONDITION = {"NM": "near_mint", "LP": "excellent", "MP": "good", "HP": "played", "DMG": "poor"}
-# Scryfall's language codes where ManaBox writes them differently
-MANABOX_LANGUAGE = {"zhs": "zh_CN", "zht": "zh_TW"}
-
-
-def _csv_safe(value):
-    """Stop spreadsheet apps treating a cell as a formula (CSV injection)."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + value
-    return value
-
-
 def _price(card: dict, key: str) -> float | None:
     v = (card.get("prices") or {}).get(key)
     return float(v) if v else None
@@ -193,6 +179,23 @@ def locked(fn):
     return wrapper
 
 
+def undoable(label):
+    """A method whose changes are one step to undo. label: text, or fn(self, *args) giving it."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *a, **kw):
+            with self.lock:
+                with self.undo.step(label(self, *a, **kw) if callable(label) else label):
+                    return fn(self, *a, **kw)
+        return wrapper
+    return deco
+
+
+def _row_name(self, row_id, *a, **kw) -> str:
+    r = self.db.execute("SELECT name FROM cards WHERE id=?", (row_id,)).fetchone()
+    return r["name"] if r else "a card"
+
+
 class Collection:
     def __init__(self, path: Path):
         self.db = sqlite3.connect(str(path), check_same_thread=False)
@@ -201,6 +204,22 @@ class Collection:
         self.lock = threading.RLock()
         self.prices = Prices()            # the app replaces this with the user's choice
         self._migrate()
+        self.undo = UndoLog(self.db)
+
+    @contextlib.contextmanager
+    def step(self, label: str):
+        """Changes made inside are one step to undo (e.g. moving several cards at once)."""
+        with self.lock, self.undo.step(label):
+            yield
+
+    @locked
+    def undo_last(self) -> str | None:
+        """Undo the last step; returns what it was (None: nothing to undo, or it couldn't be)."""
+        return self.undo.undo()
+
+    @locked
+    def can_undo(self) -> str | None:
+        return self.undo.last()
 
     def _migrate(self) -> None:
         cols = [r[1] for r in self.db.execute("PRAGMA table_info(cards)")]
@@ -241,18 +260,18 @@ class Collection:
                FROM binders b LEFT JOIN cards c ON c.binder_id = b.id
                GROUP BY b.id ORDER BY b.id = 1 DESC, b.name COLLATE NOCASE""").fetchall()
 
-    @locked
+    @undoable(lambda self, name: f"the new binder {name.strip()}")
     def add_binder(self, name: str) -> int:
         cur = self.db.execute("INSERT INTO binders (name, created_at) VALUES (?, ?)", (name.strip(), _now()))
         self.db.commit()
         return cur.lastrowid
 
-    @locked
+    @undoable("renaming the binder")
     def rename_binder(self, binder_id: int, name: str) -> None:
         self.db.execute("UPDATE binders SET name=? WHERE id=?", (name.strip(), binder_id))
         self.db.commit()
 
-    @locked
+    @undoable("deleting the binder")
     def delete_binder(self, binder_id: int) -> None:
         """Delete a binder; its cards go back into Main."""
         if binder_id == MAIN_BINDER:
@@ -263,14 +282,14 @@ class Collection:
         self.db.commit()
 
     # --------------------------------------------------------------- cards
-    @locked
+    @undoable(lambda self, card, *a, **k: f"adding {card.get('name', 'a card')}")
     def add(self, card: dict, foil: bool = False, quantity: int = 1,
             condition: str = "NM", binder_id: int = MAIN_BINDER) -> int:
         row_id = self._add(card, foil, quantity, condition, binder_id)
         self.db.commit()
         return row_id
 
-    @locked
+    @undoable(lambda self, items: f"adding {len(items)} cards" if hasattr(items, "__len__") else "adding cards")
     def add_many(self, items) -> None:
         """Add many cards in one go: [(card, foil, quantity, condition, binder_id)]."""
         try:
@@ -300,7 +319,7 @@ class Collection:
         self._remember_prices(card, only_new=True)
         return cur.lastrowid
 
-    @locked
+    @undoable(lambda self, row_id, *a, **k: f"moving {_row_name(self, row_id)}")
     def move(self, row_id: int, binder_id: int, quantity: int | None = None) -> None:
         """Move some or all copies of a collection row into another binder."""
         src = self.db.execute("SELECT * FROM cards WHERE id=?", (row_id,)).fetchone()
@@ -320,14 +339,14 @@ class Collection:
         self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
         self.db.commit()
 
-    @locked
+    @undoable(lambda self, row_id, delta: f"{'adding' if delta > 0 else 'removing'} {_row_name(self, row_id)}")
     def change_quantity(self, row_id: int, delta: int) -> None:
         self.db.execute("UPDATE cards SET quantity = quantity + ?, updated_at=? WHERE id=?",
                         (delta, _now(), row_id))
         self.db.execute("DELETE FROM cards WHERE id=? AND quantity <= 0", (row_id,))
         self.db.commit()
 
-    @locked
+    @undoable(lambda self, row_id, q: f"the quantity of {_row_name(self, row_id)}")
     def set_quantity(self, row_id: int, quantity: int) -> None:
         """Set how many copies a row holds; 0 or less removes it."""
         if quantity <= 0:
@@ -336,15 +355,25 @@ class Collection:
             self.db.execute("UPDATE cards SET quantity=?, updated_at=? WHERE id=?", (quantity, _now(), row_id))
         self.db.commit()
 
-    @locked
+    @undoable(lambda self, row_id, c: f"the condition of {_row_name(self, row_id)}")
     def set_condition(self, row_id: int, condition: str) -> None:
         self.db.execute("UPDATE cards SET condition=? WHERE id=?", (condition, row_id))
         self.db.commit()
 
-    @locked
+    @undoable(lambda self, row_id: f"removing {_row_name(self, row_id)}")
     def delete(self, row_id: int) -> None:
         self.db.execute("DELETE FROM cards WHERE id=?", (row_id,))
         self.db.commit()
+
+    @locked
+    def owned(self, name: str, scryfall_id: str = "") -> tuple[list[tuple[str, int]], int]:
+        """How many of a card you have, any printing: ([(binder, copies)], copies of this printing)."""
+        rows = self.db.execute(
+            """SELECT b.name AS binder, SUM(c.quantity) AS q, SUM(CASE WHEN c.scryfall_id=? THEN c.quantity END) AS same
+               FROM cards c JOIN binders b ON b.id = c.binder_id
+               WHERE c.name = ? COLLATE NOCASE GROUP BY b.id ORDER BY q DESC, b.name""",
+            (scryfall_id, name)).fetchall()
+        return [(r["binder"], r["q"]) for r in rows], sum(r["same"] or 0 for r in rows)
 
     @locked
     def get(self, row_id: int) -> sqlite3.Row | None:
@@ -528,6 +557,29 @@ class Collection:
         return out
 
     @locked
+    def price_changes(self, days: int = 7) -> dict[tuple[str, bool], tuple[float, float, float]]:
+        """{(scryfall_id, foil): (price then, price now, % change)} for the cards held, in the chosen
+        market: now = the latest known price, then = the latest one at least `days` ago. Cards
+        without a price from that long ago have none yet (the history starts when prices are saved)."""
+        cut = (date.today() - timedelta(days=days)).isoformat()
+        latest_sql = """SELECT ph.* FROM price_history ph JOIN (
+                            SELECT scryfall_id, MAX(day) AS d FROM price_history {where} GROUP BY scryfall_id) m
+                        ON ph.scryfall_id = m.scryfall_id AND ph.day = m.d
+                        WHERE ph.scryfall_id IN (SELECT scryfall_id FROM cards)"""
+        then = {r["scryfall_id"]: r for r in self.db.execute(latest_sql.format(where="WHERE day <= ?"), (cut,))}
+        if not then:
+            return {}
+        now = {r["scryfall_id"]: r for r in self.db.execute(latest_sql.format(where=""))}
+        out = {}
+        for r in self.db.execute("SELECT DISTINCT scryfall_id, foil FROM cards"):
+            sid, foil = r["scryfall_id"], bool(r["foil"])
+            if sid in then and sid in now and now[sid]["day"] > then[sid]["day"]:
+                a, b = self.prices.row_price(then[sid], foil), self.prices.row_price(now[sid], foil)
+                if a and b is not None:
+                    out[(sid, foil)] = (a, b, (b - a) / a * 100)
+        return out
+
+    @locked
     def value_history(self, binder_id: int | None = None, since: str = "") -> list[tuple[str, float]]:
         """[(day, value)] of the cards you have now, at each day's prices (market currency).
 
@@ -571,22 +623,9 @@ class Collection:
         self.db.execute("DELETE FROM price_history WHERE day < ?", (cut,))
         self.db.commit()
 
-    def export_csv(self, path: Path, binder_id: int | None = None) -> None:
-        """Export in ManaBox's CSV layout, which Moxfield, Archidekt, Deckbox, Dragon Shield,
-        TCGplayer and most other collection sites can import."""
+    def export_csv(self, path: Path, binder_id: int | None = None, fmt: str = "ManaBox") -> int:
+        """Export in another app's CSV layout (csv_export.FORMATS; ManaBox's is read by most).
+        Returns the number of cards written."""
+        from . import csv_export
         rows = self.list(sort="set", binder_id=binder_id)
-        currency = self.prices.market.currency.upper()
-        currency = currency if currency in ("USD", "EUR") else ""     # (MTGO tix aren't money)
-        with open(path, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(MANABOX_HEADER)
-            for r in rows:
-                price = r["unit_price"] if currency and r["unit_price"] is not None else ""
-                w.writerow([_csv_safe(r["binder"]), "binder", _csv_safe(r["name"]),
-                            (r["set_code"] or "").upper(), _csv_safe(r["set_name"] or ""),
-                            r["collector_number"] or "", "foil" if r["foil"] else "normal",
-                            (r["rarity"] or "").lower(), r["quantity"], "", r["scryfall_id"],
-                            price if price == "" else f"{price:.2f}", "false", "false",
-                            MANABOX_CONDITION.get(r["condition"], "near_mint"),
-                            MANABOX_LANGUAGE.get(r["lang"] or "en", r["lang"] or "en"),
-                            currency if price != "" else ""])
+        return csv_export.write(path, rows, fmt, self.prices.market.currency)

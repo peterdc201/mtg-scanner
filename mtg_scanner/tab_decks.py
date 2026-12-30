@@ -26,6 +26,10 @@ COLLECTION, ALL_CARDS = "My collection", "All cards"
 ANY_TAG = "Any tag"
 
 
+CARDMARKET_WANTS = "https://www.cardmarket.com/en/Magic/Wants"
+TCGPLAYER_MASS_ENTRY = "https://www.tcgplayer.com/massentry"
+
+
 class DecksTab(ctk.CTkFrame):
     def __init__(self, master, app):
         super().__init__(master, fg_color="transparent")
@@ -359,7 +363,7 @@ class DecksTab(ctk.CTkFrame):
                 try:
                     added, missing = import_decklist(self.decks, self.app.scryfall, deck_id, text)
                 except Exception as e:
-                    self.after(0, lambda msg=str(e): messagebox.showerror("Import", msg))
+                    T.from_thread(lambda msg=str(e): messagebox.showerror("Import", msg))
                     return
 
                 def done():
@@ -369,7 +373,7 @@ class DecksTab(ctk.CTkFrame):
                         msg += "\n\nNot found on Scryfall:\n" + "\n".join(missing[:30])
                     self.app.set_status(f"Imported {added} cards.", "ok")
                     messagebox.showinfo("Import", msg)
-                self.after(0, done)
+                T.from_thread(done)
             threading.Thread(target=work, daemon=True).start()
 
         ui: dict = {}
@@ -468,11 +472,23 @@ class DecksTab(ctk.CTkFrame):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(box.get("1.0", "end"))
 
+        def shop(url, where):
+            def go(box, win):
+                copy(box, win)
+                webbrowser.open(url)
+                self.app.set_status(f"Missing cards copied: {where}", "ok")
+            return go
+
         T.text_dialog(self.app.root, f"Missing for {deck['name']}", text,
                       hint=f"About {self.app.prices.money(total)} at {self.app.prices.market.label.split(' (')[0]} "
-                           "prices. Paste this list "
-                           "into a store's mass-entry box to buy them.",
-                      buttons=[("Save…", save, False), ("Copy", copy, True)])
+                           "prices. Cardmarket: make a Wants list, press Add decklist and paste. "
+                           "TCGplayer: paste into Mass Entry.",
+                      buttons=[("Save…", save, False),
+                               ("Cardmarket wants", shop(CARDMARKET_WANTS, "on Cardmarket, open or make a Wants "
+                                                         "list, press Add decklist and paste."), False),
+                               ("TCGplayer", shop(TCGPLAYER_MASS_ENTRY, "paste them into TCGplayer's Mass Entry "
+                                                  "box."), False),
+                               ("Copy", copy, True)])
 
     # ----------------------------------------------------------- add panel
     def _filter_tag(self, tag: str) -> None:
@@ -515,7 +531,7 @@ class DecksTab(ctk.CTkFrame):
             except Exception:
                 names = []
             owned = self.decks.owned_counts(names)
-            self.after(0, lambda: self._show_all_results(text, names, owned))
+            T.from_thread(lambda: self._show_all_results(text, names, owned))
         threading.Thread(target=work, daemon=True).start()
 
     def _show_all_results(self, text, names, owned) -> None:
@@ -543,7 +559,7 @@ class DecksTab(ctk.CTkFrame):
             except Exception:
                 card = None
             if card:
-                self.after(0, lambda: self.results.selected() == iid and self.preview.show(card))
+                T.from_thread(lambda: self.results.selected() == iid and self.preview.show(card))
         threading.Thread(target=work, daemon=True).start()
 
     def add_result(self, board: str) -> None:
@@ -565,11 +581,11 @@ class DecksTab(ctk.CTkFrame):
             try:
                 card = self.app.scryfall.named(r["name"])
             except Exception as e:
-                self.after(0, lambda msg=str(e): self.app.set_status(f"Couldn't add card: {msg}", "error"))
+                T.from_thread(lambda msg=str(e): self.app.set_status(f"Couldn't add card: {msg}", "error"))
                 return
             if card:
                 self.decks.add_card(deck_id, card, 1, board)
-                self.after(0, self._changed)
+                T.from_thread(self._changed)
         threading.Thread(target=work, daemon=True).start()
 
 

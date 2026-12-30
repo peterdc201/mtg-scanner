@@ -6,9 +6,12 @@ Scryfall asks for a User-Agent, an Accept header and at most ~10 requests/second
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import sqlite3
 import threading
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -54,6 +57,49 @@ SLOW_INTERVAL = 0.55
 MAX_QUERY_CHARS = 900
 
 
+PRINTS_MAX_AGE = 3 * 24 * 3600         # printing lists are asked again after this (prices move)
+PRINTS_KEPT = 5000                     # printing lists kept on the PC (about 20 kB each)
+
+
+class PrintingsKept:
+    """Printing lists from Scryfall, kept on this PC (they rarely change, and are needed again and
+    again: to choose a scanned card's printing, and for the set buttons)."""
+
+    def __init__(self, path: Path):
+        self._lock = threading.Lock()
+        try:
+            self.db = self._open(path)
+        except sqlite3.DatabaseError:            # damaged: it's only a copy, start again
+            Path(path).unlink(missing_ok=True)
+            self.db = self._open(path)
+
+    @staticmethod
+    def _open(path) -> sqlite3.Connection:
+        db = sqlite3.connect(str(path), check_same_thread=False)
+        db.execute("CREATE TABLE IF NOT EXISTS prints (url TEXT PRIMARY KEY, at REAL, data BLOB)")
+        db.execute("SELECT COUNT(*) FROM prints").fetchone()
+        return db
+
+    def get(self, url: str) -> tuple[float, list[dict]] | None:
+        with self._lock:
+            try:
+                row = self.db.execute("SELECT at, data FROM prints WHERE url=?", (url,)).fetchone()
+                return (row[0], json.loads(zlib.decompress(row[1]))) if row else None
+            except (sqlite3.Error, zlib.error, ValueError):
+                return None
+
+    def put(self, url: str, data: list[dict]) -> None:
+        with self._lock:
+            try:
+                self.db.execute("INSERT OR REPLACE INTO prints VALUES (?, ?, ?)",
+                                (url, time.time(), zlib.compress(json.dumps(data).encode(), 6)))
+                self.db.execute("DELETE FROM prints WHERE url NOT IN "
+                                "(SELECT url FROM prints ORDER BY at DESC LIMIT ?)", (PRINTS_KEPT,))
+                self.db.commit()
+            except sqlite3.Error:
+                pass                             # (only a copy: it's asked again next time)
+
+
 class Scryfall:
     def __init__(self, cache_dir: Path, min_interval: float = 0.1):
         self.session = requests.Session()
@@ -64,6 +110,7 @@ class Scryfall:
         self._last = 0.0
         self._last_slow = 0.0
         self._lock = threading.Lock()
+        self.printings = PrintingsKept(self.cache_dir / "printings.db")
 
     # -- low level -------------------------------------------------------
     def _request(self, method: str, url: str, patient: bool = False, **kw) -> requests.Response:
@@ -150,11 +197,25 @@ class Scryfall:
         return data.get("data", []) if data else []
 
     def prints_of(self, card: dict) -> list[dict]:
+        """Every printing of a card. Kept on this PC for a few days (prices move): asked again
+        after that, and when Scryfall can't be reached, the printings kept earlier are used."""
         url = card.get("prints_search_uri")
         if not is_allowed_url(url, API_HOSTS):
             return [card]
-        resp = self._get(url)
-        return resp.json().get("data", [card]) if resp.status_code == 200 else [card]
+        kept = self.printings.get(url)
+        if kept is not None and kept[0] >= time.time() - PRINTS_MAX_AGE:
+            return kept[1]
+        try:
+            resp = self._get(url)
+        except (requests.RequestException, RateLimited):
+            if kept is not None:
+                return kept[1]
+            raise
+        if resp.status_code != 200:
+            return kept[1] if kept is not None else [card]
+        data = resp.json().get("data") or [card]
+        self.printings.put(url, data)
+        return data
 
     def collection(self, identifiers: list[dict], patient: bool = False) -> tuple[list[dict], list[dict]]:
         """Look up many cards at once (75 per request). Returns (found, not_found)."""
@@ -313,7 +374,7 @@ LANGUAGE_CODES = {"en": "en", "english": "en", "de": "de", "german": "de", "deut
          "simplifiedchinese": "zhs", "chinese": "zhs", "zht": "zht", "zhtw": "zht", "ct": "zht",
          "chinesetraditional": "zht", "traditionalchinese": "zht", "ph": "ph", "phyrexian": "ph",
          "he": "he", "hebrew": "he", "la": "la", "latin": "la", "grc": "grc", "ar": "ar", "arabic": "ar",
-         "sa": "sa", "sanskrit": "sa"}
+         "sa": "sa", "sanskrit": "sa", "ancientgreek": "grc"}
 LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "it": "Italian", "es": "Spanish",
                   "pt": "Portuguese", "ja": "Japanese", "ko": "Korean", "ru": "Russian",
                   "zhs": "Simplified Chinese", "zht": "Traditional Chinese", "ph": "Phyrexian", "he": "Hebrew",

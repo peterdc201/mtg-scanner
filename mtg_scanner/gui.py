@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import queue
+import sqlite3
 import sys
 import time
 import threading
@@ -30,6 +32,7 @@ from .scryfall import LANGUAGE_NAMES, WEB_HOSTS, Scryfall, ScryfallError, is_all
 from .tab_collection import CollectionTab
 from .tab_decks import DecksTab
 from .recognize import NotRecognised, Recognizer
+from .history import ScanHistory
 from .scan_list import ScanList
 from .tags import Tagger
 from .settings_window import SettingsWindow
@@ -64,8 +67,59 @@ RESTART_GRACE = 10.0      # seconds after a camera restart in which the card und
 SWAP_CHECK_FRAMES = 6     # look for a swapped card every this many frames
 SWAP_CHECK_EVERY = 1.5    # ...and compare matching points at least this often (seconds)
 ONE_BY_ONE, KEEP_SCANNING = "One at a time", "Keep scanning"
-LIST_VIEW, RECENT_VIEW = "Scan list", "Recently added"
+LIST_VIEW, RECENT_VIEW, HISTORY_VIEW = "Scan list", "Recently added", "History"
 TABS = ("Scan", "Collection", "Decks")
+
+
+_BOOL_SETTINGS = ("advanced", "close_ai_on_exit", "daily_prices", "detect_foil", "prices_all_markets",
+                  "sounds", "update_check", "use_ai")
+_TEXT_SETTINGS = ("accent", "camera_name", "camera_source", "camera_url", "price_currency", "price_market",
+                  "prices_updated", "scan_mode", "tidied_for", "export_format", "backup_folder")
+# Settings → Advanced → Picture: (smallest, largest) of each
+_PICTURE = {"brightness": (-100, 100), "contrast": (50, 200), "sharpen": (0, 100), "zoom": (1.0, MAX_ZOOM),
+            "zoom_x": (0.0, 1.0), "zoom_y": (0.0, 1.0)}
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def clean_settings(data) -> dict:
+    """The settings file as read, with anything of the wrong kind left out (a damaged or hand-edited
+    file must never stop the app from starting: what's left out just goes back to normal)."""
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for k, v in data.items():
+        if k in _BOOL_SETTINGS:
+            if isinstance(v, bool):
+                out[k] = v
+        elif k in _TEXT_SETTINGS:
+            if isinstance(v, str) and len(v) < 2000:
+                out[k] = v
+        elif k == "price_flag":                            # flag price moves of this many % (0: off)
+            if _number(v) and 0 <= v <= 1000:
+                out[k] = int(v)
+        elif k == "camera":
+            if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 64:
+                out[k] = v
+        elif k == "picture":
+            if isinstance(v, dict):
+                pic = {n: min(max(float(x), _PICTURE[n][0]), _PICTURE[n][1])
+                       for n, x in v.items() if n in _PICTURE and _number(x)}
+                if isinstance(v.get("upscale"), bool):
+                    pic["upscale"] = v["upscale"]
+                out[k] = pic
+        elif k in ("camera_manual", "camera_tuning"):      # {webcam name: {control: value}}
+            if isinstance(v, dict):
+                out[k] = {name: {c: x for c, x in d.items() if isinstance(c, str) and (_number(x) or isinstance(x, bool) or x is None)}
+                          for name, d in v.items() if isinstance(name, str) and isinstance(d, dict)}
+        elif k == "printings":                             # {card name: set code}
+            if isinstance(v, dict):
+                out[k] = {n: x for n, x in v.items() if isinstance(n, str) and isinstance(x, str)}
+        else:
+            out[k] = v                                     # (from a newer version: kept as it is)
+    return out
 
 
 class App:
@@ -106,6 +160,8 @@ class App:
         T.set_accent(self.settings.get("accent", T.DEFAULT_ACCENT))     # before anything is drawn
         self.sounds = Sounds(Path(data_dir), self.settings.get("sounds", True), bell=root.bell)
         self.scan_list = ScanList(Path(data_dir) / "scan_list.json")
+        self.history = ScanHistory(Path(data_dir) / "scan_history")
+        self._scan_photo = None
         self.current_entry: int | None = None     # scan list entry shown in the card view
         self._scan_fp = None                       # fingerprint of the last scanned picture
         self._scan_time = 0.0
@@ -144,8 +200,11 @@ class App:
             self.camera = _NoCamera(PHONE_INDEX)
             self.root.after(400, lambda: self.select_phone(saved_phone))
         else:
-            name = camera_names().get(start_cam)
-            self.camera = Camera(start_cam, self._tuning_for(name), self._manual_for(name, start_cam))
+            # opened in the background (a webcam can take a few seconds), so the window shows at once
+            self.camera = _NoCamera(start_cam)
+            self._opening = threading.Thread(target=self._open_first_camera, args=(start_cam,),
+                                             name="camera-open", daemon=True)
+            self._opening.start()
         self._camera_choices: dict[str, int] = {}
         self.busy = False
         self.stable = 0
@@ -178,6 +237,9 @@ class App:
         root.grid_rowconfigure(1, weight=1)
         self.show_tab("Scan")
         root.bind("<Configure>", self._window_changed, add="+")
+        self._logged = root.report_callback_exception       # (crashlog's: writes it to error.log)
+        self._said_error = 0.0
+        root.report_callback_exception = self._callback_failed
         self.data_changed()
         self.root.after(2000, self.start_tagging)
         self.root.after(8000, self._maybe_update_index)
@@ -185,6 +247,14 @@ class App:
 
         root.bind("<space>", lambda e: self._key(self.scan_now, e))
         root.bind("<Return>", lambda e: self._key(self.add_current, e))
+        mod = "Command" if sys.platform == "darwin" else "Control"
+        for key in ("z", "Z"):                   # undo, on every tab (not while typing: the text box's own)
+            root.bind(f"<{mod}-{key}>", lambda e: None if isinstance(e.widget, (tk.Entry, tk.Text))
+                      else self._undo_last())
+        for i, name in enumerate(TABS, start=1):  # Ctrl+1 / 2 / 3: the tabs
+            root.bind(f"<{mod}-Key-{i}>", lambda e, n=name: self.show_tab(n))
+        for key in ("f", "F"):                   # Ctrl+F: the search box of the tab showing
+            root.bind(f"<{mod}-{key}>", lambda e: self._focus_search())
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.after(30, self.tick)
 
@@ -290,7 +360,7 @@ class App:
                     self.set_status(f"Couldn't get exchange rates (no internet?). Showing prices in "
                                     f"{self.prices.code} for now.", "error")
                 self._prices_changed()
-            self.root.after(0, ui)
+            self._post_ui(ui)
         self.prices.update_rates_async(done)
 
     def _prices_changed(self) -> None:
@@ -346,7 +416,7 @@ class App:
                 ok = True
             except Exception:  # nosec B110 - falls back to offering setup below
                 pass
-            self.root.after(0, lambda: self.reload_reader(self.model_arg, offer_setup=True) if ok else
+            self._post_ui(lambda: self.reload_reader(self.model_arg, offer_setup=True) if ok else
                             (self._show_reader("No reader"), self._offer_ai_setup(err)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -393,6 +463,9 @@ class App:
         self.refresh_recent()
         self.pages["Collection"].refresh()
         self.pages["Decks"].refresh()
+        self._show_undo()
+        if getattr(self, "current_card", None) is not None:
+            self._show_owned(self.current_card)           # (just added, or undone)
         if retag and hasattr(self, "tagger"):
             # New cards get tagged a few seconds later, so a stack of scans is done in one go.
             if self._tag_job:
@@ -409,7 +482,7 @@ class App:
             return
 
         def progress(i, total):
-            self.root.after(0, lambda: self.activity.configure(
+            self._post_ui(lambda: self.activity.configure(
                 text=f"● Tagging cards with Scryfall tags  {round(100 * i / total)}%", text_color=T.BUSY))
 
         def work():
@@ -426,7 +499,7 @@ class App:
                 self.data_changed(retag=False)
                 self.card_view.show_tags()
                 self.root.after(8000, lambda: self.activity.configure(text=""))
-            self.root.after(0, done)
+            self._post_ui(done)
         threading.Thread(target=work, daemon=True).start()
 
     def _key(self, fn, event):
@@ -434,6 +507,13 @@ class App:
         if self.tab.get() != "Scan" or isinstance(event.widget, (tk.Entry, tk.Text)):
             return
         fn()
+
+    def _focus_search(self) -> None:
+        page = self.pages.get(self.tab.get())
+        box = getattr(page, "search", None)
+        if box is not None:
+            box.focus_set()
+            box.select_range(0, "end")
 
     def set_status(self, text: str, level: str = "info") -> None:
         self.status_text.configure(text=text)
@@ -486,7 +566,7 @@ class App:
         self.restart_btn.pack(side="left", padx=(8, 0))
         self.tune_btn = T.button(pick, "Tune", self.start_tuning, width=56)
         self.tune_btn.pack(side="left", padx=(8, 0))
-        self.root.after(300, self.find_cameras)
+        self.root.after(300, self._find_cameras_once_open)
 
         ctrl = T.panel(col)
         ctrl.pack(fill="x", pady=(14, 0))
@@ -532,6 +612,12 @@ class App:
         self.card_view.pack(fill="both", expand=True)
         self.add_btn = T.button(body, "Add to collection", self.add_current, primary=True, height=40)
         self.add_btn.pack(side="bottom", fill="x", pady=(10, 0), before=self.card_view)   # (always in view)
+        self.sets_row = ctk.CTkFrame(body, fg_color="transparent", height=28)     # the card's other printings
+        self.sets_row.pack(side="bottom", fill="x", pady=(8, 0), before=self.card_view)
+        self._sets_for = None
+        self.have_label = ctk.CTkLabel(body, text="", font=T.F(12), text_color=T.MUTED, anchor="w",
+                                       justify="left", wraplength=260)             # "You have 3: Main 2, …"
+        self.have_label.pack(side="bottom", fill="x", pady=(6, 0), before=self.card_view)
         row = ctk.CTkFrame(body, fg_color="transparent")
         row.pack(side="bottom", fill="x", pady=(8, 0), before=self.add_btn)
         row.grid_columnconfigure((0, 1), weight=1)
@@ -565,7 +651,7 @@ class App:
         vrow = ctk.CTkFrame(rb, fg_color="transparent")
         vrow.pack(fill="x", pady=(16, 6))
         self.view = tk.StringVar(value=LIST_VIEW)
-        T.segmented(vrow, [LIST_VIEW, RECENT_VIEW], self.view, command=lambda _: self._show_view(),
+        T.segmented(vrow, [LIST_VIEW, RECENT_VIEW, HISTORY_VIEW], self.view, command=lambda _: self._show_view(),
                     height=28).pack(side="left")
         self.list_count = ctk.CTkLabel(vrow, text="", font=T.F(12), text_color=T.MUTED)
         self.list_count.pack(side="right")
@@ -603,7 +689,23 @@ class App:
         acts.pack(side="bottom", fill="x", pady=(10, 0), before=self.recent)
         T.button(acts, "−", lambda: self._recent_bump(-1), width=40).pack(side="left")
         T.button(acts, "+", lambda: self._recent_bump(1), width=40).pack(side="left", padx=6)
-        T.button(acts, "Undo last", self._undo_last, width=90).pack(side="right")
+        self.undo_btn = T.button(acts, "Undo", self._undo_last, width=80)
+        self.undo_btn.pack(side="right")
+        # scan history: the last cards scanned, with what the camera saw
+        self.history_frame = ctk.CTkFrame(holder, fg_color="transparent")
+        self.history_table = T.Table(self.history_frame, [("time", "When", 52, "w", False),
+                                                          ("name", "Read as", 150, "w", True),
+                                                          ("set", "Set", 48, "center", False)])
+        self.history_table.pack(fill="both", expand=True)
+        self.history_table.on_select(self._history_selected)
+        hrow = ctk.CTkFrame(self.history_frame, fg_color="transparent")
+        hrow.pack(side="bottom", fill="x", pady=(10, 0), before=self.history_table)
+        self.history_photo = ctk.CTkLabel(hrow, text="", width=60, height=84, fg_color=T.SURFACE,
+                                          corner_radius=T.RADIUS)
+        self.history_photo.pack(side="left")
+        self.history_how = ctk.CTkLabel(hrow, text="Pick a scan to see the photo and the card again.",
+                                        font=T.F(11), text_color=T.MUTED, justify="left", anchor="w", wraplength=170)
+        self.history_how.pack(side="left", fill="x", expand=True, padx=10)
         self.view.set(LIST_VIEW if self.scan_mode.get() == KEEP_SCANNING or len(self.scan_list) else RECENT_VIEW)
         self._show_view()
         self._mode_changed(self.scan_mode.get(), startup=True)
@@ -635,12 +737,54 @@ class App:
 
     # ------------------------------------------------------- scan list
     def _show_view(self) -> None:
-        if self.view.get() == LIST_VIEW:
-            self.recent_frame.pack_forget()
-            self.list_frame.pack(fill="both", expand=True)
-        else:
-            self.list_frame.pack_forget()
-            self.recent_frame.pack(fill="both", expand=True)
+        frames = {LIST_VIEW: self.list_frame, RECENT_VIEW: self.recent_frame, HISTORY_VIEW: self.history_frame}
+        for name, frame in frames.items():
+            if name != self.view.get():
+                frame.pack_forget()
+        frames.get(self.view.get(), self.recent_frame).pack(fill="both", expand=True)
+        if self.view.get() == HISTORY_VIEW:
+            self._refresh_history()
+
+    # ------------------------------------------------------- scan history
+    def _note_scan(self, card: dict, reading: CardReading | None) -> None:
+        how = ""
+        if reading:
+            how = f"{'Picture match' if 'picture' in (reading.notes or '') else 'Read'} · {reading.confidence} confidence"
+        self.history.add(self._scan_photo, card, how)
+        if self.view.get() == HISTORY_VIEW:
+            self._refresh_history()
+
+    def _refresh_history(self) -> None:
+        keep = self.history_table.selected()
+        self.history_table.clear()
+        today = time.strftime("%Y-%m-%d")
+        for s in reversed(self.history.entries):
+            t = time.localtime(s.at)
+            when = time.strftime("%H:%M" if time.strftime("%Y-%m-%d", t) == today else "%d %b", t)
+            self.history_table.add(s.id, (when, s.card.get("name", "?"), (s.card.get("set") or "").upper()))
+        if keep and self.history.get(keep):
+            self.history_table.select(keep)
+
+    def _history_selected(self) -> None:
+        s = self.history.get(self.history_table.selected() or "")
+        if not s:
+            return
+        path = self.history.photo_path(s)
+        if path:
+            try:
+                pic = Image.open(path)
+                pic.thumbnail((60, 84))
+                self._set_image(self.history_photo, "history", T.rounded(pic, 4, bg=T.PANEL))
+            except (OSError, ValueError):
+                self.history_photo.configure(image=None, text="")
+        when = time.strftime("%d %b %H:%M", time.localtime(s.at))
+        self.history_how.configure(text=f"{when} · {s.how or 'Scanned'}.\nShown again on the left: add it, or "
+                                        "pick another printing if it was wrong.")
+        self.current_entry, self.current_reading = None, None
+        self.current_card = dict(s.card)
+        self.card_view.show(self.current_card, f"From the scan history ({when})")
+        self._show_owned(self.current_card)
+        self._show_sets(self.current_card)
 
     def _mode_changed(self, mode: str, startup: bool = False) -> None:
         keep = mode == KEEP_SCANNING
@@ -710,6 +854,8 @@ class App:
         self.current_card, self.current_reading = e.card, None
         self.current_entry = e.id
         self.card_view.show(e.card, note)
+        self._show_owned(e.card)
+        self._show_sets(e.card)
 
     def _list_bump(self, delta: int) -> None:
         for i in self._list_ids():
@@ -769,6 +915,8 @@ class App:
             self.current_entry = None
             self.current_card = None
             self.card_view.clear("Removed from the scan list")
+            self._show_owned(None)
+            self._show_sets(None)
         self.refresh_list(select)
         if select and len(select) == 1:
             self._list_selected()
@@ -831,19 +979,32 @@ class App:
             self.data_changed()
 
     def _undo_last(self) -> None:
-        rows = self.collection.list(sort="added", binder_id=self._binder_id())
-        if rows:
-            self.collection.change_quantity(rows[0]["id"], -1)
-            self.set_status(f"Removed one {rows[0]['name']}.", "info")
-            self.data_changed()
+        """Undo the last change to the collection (up to 20, one at a time; also Ctrl+Z)."""
+        if not self.collection.can_undo():
+            self.set_status("Nothing to undo.", "info")
+            return
+        what = self.collection.undo_last()
+        if what:
+            left = self.collection.can_undo()
+            self.set_status(f"Undid {what}." + (f" Next undo: {left}." if left else ""), "info")
+        else:
+            self.set_status("That can't be undone any more: it was changed again since.", "error")
+        self.data_changed()
+        self._show_undo()
+
+    def _show_undo(self) -> None:
+        try:
+            self.undo_btn.configure(state="normal" if self.collection.can_undo() else "disabled")
+        except (AttributeError, tk.TclError):
+            pass
 
     # ------------------------------------------------------- settings
     def _load_settings(self) -> dict:
         try:
             data = json.loads(self.settings_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             return {}
+        return clean_settings(data)
 
     def _save_settings(self) -> None:
         try:
@@ -865,6 +1026,34 @@ class App:
         return index if isinstance(index, int) and 0 <= index < 64 else 0
 
     # ------------------------------------------------------- camera choice
+    def _open_first_camera(self, index: int) -> None:
+        """(background) The camera used last time, opened as the window starts."""
+        try:
+            name = camera_names().get(index)
+            cam = Camera(index, self._tuning_for(name), self._manual_for(name, index))
+        except Exception:
+            crashlog.write("camera", *sys.exc_info())
+            cam = _NoCamera(index)
+        self._post_ui(lambda: self._first_camera_open(cam))
+
+    def _first_camera_open(self, cam) -> None:
+        if not isinstance(self.camera, _NoCamera) or self.camera.index != cam.index:
+            cam.release()                        # (another camera was picked meanwhile)
+            return
+        self.camera = cam
+        self._feed_ok = time.monotonic()
+        if not cam.is_open() and not isinstance(cam, _NoCamera):
+            self.set_status("This camera isn't working. Pick another one in the Camera menu below.", "error")
+
+    def _find_cameras_once_open(self) -> None:
+        """The other cameras are looked for once the first is open (not while it's opening: some
+        webcams can't be opened twice at the same time)."""
+        opening = getattr(self, "_opening", None)
+        if opening is not None and opening.is_alive():
+            self.root.after(200, self._find_cameras_once_open)
+            return
+        self.find_cameras()
+
     def find_cameras(self) -> None:
         """List working cameras in the background and fill the Camera menu."""
         self.camera_refresh.configure(state="disabled")
@@ -875,7 +1064,7 @@ class App:
                 cams = list_cameras(in_use=current)
             except Exception:
                 cams = []
-            self.root.after(0, lambda: self._show_cameras(cams))
+            self._post_ui(lambda: self._show_cameras(cams))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -910,7 +1099,7 @@ class App:
             old.release()
             name = camera_names().get(index) or label
             cam = Camera(index, self._tuning_for(name), self._manual_for(name, index))
-            self.root.after(0, lambda: self._camera_ready(cam, label))
+            self._post_ui(lambda: self._camera_ready(cam, label))
 
         self.camera = _NoCamera(index)   # nothing is read while the switch happens
         self.last_frame = self.last_corners = None
@@ -1005,7 +1194,7 @@ class App:
         def work():
             old.release()
             cam = PhoneCamera(url)
-            self.root.after(0, lambda: self._camera_ready(cam, PHONE_LABEL))
+            self._post_ui(lambda: self._camera_ready(cam, PHONE_LABEL))
 
         self.camera = _NoCamera(PHONE_INDEX)
         self.last_frame = self.last_corners = None
@@ -1231,7 +1420,7 @@ class App:
                 left = elapsed / done * (total - done)
                 eta = f" · about {max(1, round(left / 60))} min left"
             text = f"Building the picture index: {done:,} of {total:,} cards{eta}. You can keep scanning."
-            self.root.after(0, lambda: self._show_index_state(text))
+            self._post_ui(lambda: self._show_index_state(text))
 
         def work():
             try:
@@ -1239,7 +1428,7 @@ class App:
                 msg = None
             except Exception as e:
                 msg = f"Picture index paused: {e}"
-            self.root.after(0, lambda: (self._show_index_state(), msg and self.index_label.configure(text=msg)))
+            self._post_ui(lambda: (self._show_index_state(), msg and self.index_label.configure(text=msg)))
 
         self.index_builder.running = True
         self._show_index_state("Building the picture index: starting…")
@@ -1261,6 +1450,7 @@ class App:
             self.root.after(30, self.tick)
 
     def _tick(self) -> None:
+        T.run_thread_jobs(self._callback_failed)
         self._drain_results()
         if self.busy and time.monotonic() - self._scan_started > SCAN_TIMEOUT:
             self._scan_id += 1                 # its answer, if it ever comes, is ignored
@@ -1303,6 +1493,28 @@ class App:
                 self.set_status("This camera isn't working. Pick another one in the Camera menu below.", "error")
 
     # ------------------------------------------------------ the window itself
+    def _callback_failed(self, kind, error, tb) -> None:
+        """A button or key press went wrong: it's written to error.log, and the user is told it
+        didn't work (rather than nothing seeming to happen). Said at most every few seconds."""
+        try:
+            self._logged(kind, error, tb)
+        except Exception:  # nosec B110 - the log is best effort
+            pass
+        if time.monotonic() - self._said_error < 4:
+            return
+        self._said_error = time.monotonic()
+        full = isinstance(error, (OSError, sqlite3.Error)) and ("full" in str(error).lower()
+                                                                 or getattr(error, "errno", None) == 28)
+        text = ("That didn't work: the disk is full. Free some space, then try again." if full else
+                f"That didn't work ({type(error).__name__}). Try again; if it keeps happening, the details "
+                f"are in error.log.")
+        try:
+            self.set_status(text, "error")
+            self.activity.configure(text=text, text_color=T.ERROR)
+            self.root.after(10000, lambda: self.activity.cget("text") == text and self.activity.configure(text=""))
+        except Exception:  # nosec B110 - the window itself is going: nothing more to say
+            pass
+
     def _window_hidden(self) -> bool:
         """Minimized (or not on screen at all). Coming back, the card under the camera is looked at
         afresh, and the camera watchdog starts counting again (no restart for the time away)."""
@@ -1354,7 +1566,7 @@ class App:
             self.status_text.configure(wraplength=preview[0] - 60)
             self.index_label.configure(wraplength=max(220, preview[0] - 140))
         roomy = h >= 800                      # room for the card's text and the other markets' prices
-        ih = int(max(200, min(348, h - 64 - 24 - 36 - (340 if roomy else 250))))   # what's under the picture
+        ih = int(max(190, min(348, h - 64 - 24 - 36 - (428 if roomy else 330))))   # what's under the picture (set buttons, "you have", …)
         size = (round(ih * 250 / 348), ih)
         self.card_view.set_roomy(roomy)
         decks = self.pages.get("Decks")
@@ -1373,13 +1585,43 @@ class App:
                 view.set_image_size(size)
 
     def _daily_backup(self) -> None:
-        """Copy the collection to the backups folder once a day (in the background)."""
+        """Copy the collection to the backups folder once a day (in the background), and to the
+        folder chosen in Settings, if there is one."""
+        chosen = self.settings.get("backup_folder")
+
         def work():
             try:
                 backups.daily(self.collection.db, self.data_dir, self.collection.lock)
             except Exception:
                 crashlog.write("backup", *sys.exc_info())
+            if chosen:
+                try:
+                    backups.to_folder(self.collection.db, chosen, self.collection.lock)
+                except OSError as e:
+                    msg = f"Couldn't back up to {chosen}: {e.strerror or e}. Trying again next start."
+                    self._post_ui(lambda: self.set_status(msg, "error"))
         threading.Thread(target=work, name="backup", daemon=True).start()
+
+    def back_up_now(self, done=None) -> None:
+        """Settings → Backups → Back up now: to the chosen folder (or only on this PC)."""
+        chosen = self.settings.get("backup_folder")
+
+        def work():
+            try:
+                if chosen:
+                    where = backups.to_folder(self.collection.db, chosen, self.collection.lock, again=True)
+                else:
+                    where = backups.folder(self.data_dir) / f"collection-{date.today().isoformat()}.db"
+                    backups._copy(self.collection.db, where, self.collection.lock)
+                ok, msg = True, f"Backed up to {where}"
+            except OSError as e:
+                ok, msg = False, f"Couldn't back up to {chosen}: {e.strerror or e}"
+            self._post_ui(lambda: (self.set_status(msg, "ok" if ok else "error"), done and done(ok, msg)))
+        threading.Thread(target=work, name="backup", daemon=True).start()
+
+    def _post_ui(self, fn) -> None:
+        """Run fn on the window's thread, soon (from a background job): see theme.from_thread."""
+        T.from_thread(fn)
 
     # ------------------------------------------------------- camera watchdog
     def _watch_feed(self, frame) -> None:
@@ -1663,6 +1905,7 @@ class App:
         self._set_image(self.crop_label, "crop", T.rounded(thumb, 4, bg=T.SURFACE))
         self._scan_id += 1
         self._scan_started = time.monotonic()
+        self._scan_photo = img                           # (kept with the result in the scan history)
         try:
             threading.Thread(target=self._scan_worker, args=(crops or img, skip_same, self._scan_id, match),
                              name="scan", daemon=True).start()
@@ -1764,6 +2007,7 @@ class App:
                     self._fails_in_place = 0
                     self._restarted = 0.0
                     swap, self._swap_scan = self._swap_scan, False
+                    self._note_scan(card, reading)
                     if self._keep_scanning():
                         self._to_list(card, reading, swap)
                         continue
@@ -1791,6 +2035,8 @@ class App:
             if reading.set_code and reading.set_code.lower() != card.get("set"):
                 note += "\n⚠ Set differs from what was read: check the printing."
         self.card_view.show(card, note)
+        self._show_owned(card)
+        self._show_sets(card)
         self.set_status(f"Found {card['name']} ({card.get('set', '').upper()}). "
                         "Press Enter to add, or swap in the next card.", "ok")
 
@@ -1853,13 +2099,7 @@ class App:
                                         "Pick another printing, or English.", parent=win)
                     return
             win.destroy()
-            self.remember_printing(p)
-            if self.current_entry is not None and self.scan_list.get(self.current_entry):
-                e = self.scan_list.update(self.current_entry, card=p)
-                self._after_list_edit([e.id])
-                self.set_status(f"Changed to {p.get('set', '').upper()} #{p.get('collector_number', '')}.", "ok")
-            else:
-                self.show_card(p, self.current_reading)
+            self._use_printing(p)
 
         for p in prints:
             txt = (f"{p.get('set', '').upper():<6}  #{p.get('collector_number', ''):<6}  "
@@ -1867,6 +2107,98 @@ class App:
             ctk.CTkButton(lst, text=txt, anchor="w", command=lambda p=p: pick(p), height=34,
                           fg_color="transparent", hover_color=T.SURFACE, text_color=T.TEXT,
                           font=T.F(12), corner_radius=8).pack(fill="x", pady=1)
+
+    def _use_printing(self, p: dict) -> None:
+        """The printing picked for the card showing (Other printing, or a set button)."""
+        self.remember_printing(p)
+        if self.current_entry is not None and self.scan_list.get(self.current_entry):
+            e = self.scan_list.update(self.current_entry, card=p)
+            self._after_list_edit([e.id])
+            self.set_status(f"Changed to {p.get('set', '').upper()} #{p.get('collector_number', '')}.", "ok")
+        else:
+            self.show_card(p, self.current_reading)
+
+    # ------------------------------------------------ set buttons, "you have"
+    def _show_owned(self, card: dict | None) -> None:
+        """"You have 3 · Main 2, Trade 1 (1 of this printing)" under the card."""
+        if not card:
+            self.have_label.configure(text="")
+            return
+        binders, same = self.collection.owned(card.get("name", ""), card.get("id", ""))
+        total = sum(q for _, q in binders)
+        if not total:
+            self.have_label.configure(text="Not in your collection yet", text_color=T.MUTED)
+            return
+        where = ", ".join(f"{b} {q}" for b, q in binders[:3]) + ("…" if len(binders) > 3 else "")
+        this = f" · {same} of this printing" if same and same != total else (" · all this printing" if same else
+                                                                             " · none of this printing")
+        self.have_label.configure(text=f"You have {total}: {where}{this}", text_color=T.TEXT)
+
+    def _show_sets(self, card: dict | None) -> None:
+        """Buttons for the card's other printings (the same picture first): one click picks one."""
+        for w in self.sets_row.winfo_children():
+            w.destroy()
+        self._sets_for = card.get("id") if card else None
+        if not card or not card.get("prints_search_uri"):
+            return
+        want = card.get("id")
+
+        def work():
+            try:
+                prints = self.scryfall.prints_of(card)
+            except Exception:
+                return                                   # (offline and never seen: no buttons)
+            ill = card.get("illustration_id") or ((card.get("card_faces") or [{}])[0].get("illustration_id"))
+
+            def art(p):
+                return p.get("illustration_id") or ((p.get("card_faces") or [{}])[0].get("illustration_id"))
+            paper = [p for p in prints if "paper" in (p.get("games") or ["paper"]) and p.get("id") != want]
+            paper.sort(key=lambda p: (art(p) != ill, p.get("released_at", "") and -int(
+                p.get("released_at", "0000")[:4] or 0)))
+            try:
+                self._post_ui(lambda: self._fill_sets(want, card, paper))
+            except RuntimeError:
+                pass
+        threading.Thread(target=work, name="sets", daemon=True).start()
+
+    def _fill_sets(self, want: str, card: dict, others: list[dict]) -> None:
+        if self._sets_for != want or not others:
+            return                                       # (another card is showing by now)
+        def wide(text):                                  # (as theme.small_button sizes them)
+            return max(34, len(text) * 8 + 14) + 4
+        room = (self.sets_row.winfo_width() if self.sets_row.winfo_width() > 50 else 264) - 34
+        room -= wide((card.get("set") or "").upper())
+        shown = []
+        for i, p in enumerate(others):
+            more = len(others) - i - 1
+            need = wide((p.get("set") or "").upper()) + (wide(f"+{more}") if more else 0)
+            if need > room:
+                break
+            shown.append(p)
+            room -= wide((p.get("set") or "").upper())
+        T.section(self.sets_row, "Set").pack(side="left", padx=(0, 6))
+        T.small_button(self.sets_row, (card.get("set") or "").upper(), lambda: None, selected=True).pack(side="left")
+        for p in shown:
+            T.small_button(self.sets_row, (p.get("set") or "").upper(),
+                           lambda p=p: self._quick_printing(p)).pack(side="left", padx=(4, 0))
+        if len(others) > len(shown):
+            T.small_button(self.sets_row, f"+{len(others) - len(shown)}",
+                           self.choose_printing).pack(side="left", padx=(4, 0))
+
+    def _quick_printing(self, p: dict) -> None:
+        lang = (self.current_card or {}).get("lang", "en")
+        if lang == "en" or p.get("lang") == lang:
+            self._use_printing(p)
+            return
+
+        def work():                                      # the same printing in the card's language
+            try:
+                alt = self.scryfall.by_set_number(p.get("set", ""), p.get("collector_number", ""), lang)
+            except Exception:
+                alt = None
+            pick = with_english_prices(alt, p) if alt and alt.get("lang") == lang else p
+            self._post_ui(lambda: self._use_printing(pick))
+        threading.Thread(target=work, name="printing", daemon=True).start()
 
     def remember_printing(self, card: dict) -> None:
         """You picked this printing: when a photo can't tell this card's printings apart, it's
@@ -1930,7 +2262,7 @@ class App:
 
         def work():
             done = copies.remove_others()
-            self.root.after(0, lambda: finished(done))
+            self._post_ui(lambda: finished(done))
 
         def finished(done):
             self.settings["tidied_for"] = version

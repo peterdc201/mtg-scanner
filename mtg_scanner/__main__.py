@@ -8,13 +8,22 @@ import customtkinter as ctk
 from . import backups, crashlog, window_icon
 
 
+def _chosen_backup_folder(data_dir: Path) -> str | None:
+    try:
+        import json
+        v = json.loads((data_dir / "settings.json").read_text(encoding="utf-8")).get("backup_folder")
+        return v if isinstance(v, str) and v else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def check_collection(data_dir: Path, root) -> bool:
     """Before starting: if the collection file is damaged, offer the newest good backup.
     Returns False if the app shouldn't start."""
     db = data_dir / "collection.db"
     if not db.exists() or backups.is_good(db):
         return True
-    good = backups.newest_good(data_dir)
+    good = backups.newest_good(data_dir, _chosen_backup_folder(data_dir))
     if good is not None:
         day = good.stem.replace("collection-", "")
         if messagebox.askyesno(

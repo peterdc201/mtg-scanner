@@ -191,3 +191,11 @@ def test_a_clear_card_is_found_without_checking_every_candidate(index):
         assert result.points >= R.STOP_POINTS
         assert sum(checked) < N, f"checked {sum(checked)} of {N} candidates"
     assert Counting.looked_up <= 2        # (the closest guess, looked up early, may be another printing)
+
+
+def test_a_damaged_index_is_put_aside(tmp_path):
+    path = tmp_path / "visual_index.db"
+    path.write_bytes(b"this is not a database" * 500)
+    index = VisualIndex(path)
+    assert index.count() == 0                                  # starts empty: it can be built again
+    assert (tmp_path / "visual_index-damaged.db").exists()

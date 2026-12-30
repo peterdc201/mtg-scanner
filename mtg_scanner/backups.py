@@ -18,13 +18,17 @@ def folder(data_dir: Path) -> Path:
     return Path(data_dir) / "backups"
 
 
-def daily(db: sqlite3.Connection, data_dir: Path, lock=None) -> Path | None:
-    """Copy the open collection to backups/collection-YYYY-MM-DD.db, once a day."""
-    dest_dir = folder(data_dir)
-    dest = dest_dir / f"collection-{date.today().isoformat()}.db"
-    if dest.exists():
-        return None
-    dest_dir.mkdir(parents=True, exist_ok=True)
+KEEP_ELSEWHERE = 14
+ELSEWHERE = "MTG Card Scanner backups"      # the folder made in the folder you choose
+
+
+def elsewhere(chosen: str | Path | None) -> Path | None:
+    """The backups folder inside the folder you chose (a USB stick, OneDrive, Google Drive…)."""
+    return Path(chosen) / ELSEWHERE if chosen else None
+
+
+def _copy(db: sqlite3.Connection, dest: Path, lock=None) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
     out = sqlite3.connect(str(tmp))
     try:
@@ -36,7 +40,35 @@ def daily(db: sqlite3.Connection, data_dir: Path, lock=None) -> Path | None:
     finally:
         out.close()
     tmp.replace(dest)
+
+
+def daily(db: sqlite3.Connection, data_dir: Path, lock=None) -> Path | None:
+    """Copy the open collection to backups/collection-YYYY-MM-DD.db, once a day."""
+    dest_dir = folder(data_dir)
+    dest = dest_dir / f"collection-{date.today().isoformat()}.db"
+    if dest.exists():
+        return None
+    _copy(db, dest, lock)
     for old in sorted(dest_dir.glob("collection-*.db"))[:-KEEP]:
+        old.unlink(missing_ok=True)
+    return dest
+
+
+def to_folder(db: sqlite3.Connection, chosen: str | Path, lock=None, again: bool = False) -> Path | None:
+    """Copy the collection into the folder you chose, once a day (again=True: now, even if today's
+    copy is there). Raises OSError when the folder can't be reached (e.g. the USB stick is out)."""
+    root = Path(chosen)
+    if not root.is_dir():
+        raise FileNotFoundError(f"{root} isn't there (unplugged, or not signed in?)")
+    dest_dir = elsewhere(root)
+    dest = dest_dir / f"collection-{date.today().isoformat()}.db"
+    if dest.exists() and not again:
+        return None
+    try:
+        _copy(db, dest, lock)
+    except sqlite3.Error as e:                 # (a full or read-only drive)
+        raise OSError(str(e)) from e
+    for old in sorted(dest_dir.glob("collection-*.db"))[:-KEEP_ELSEWHERE]:
         old.unlink(missing_ok=True)
     return dest
 
@@ -53,8 +85,16 @@ def is_good(path: Path) -> bool:
         return False
 
 
-def newest_good(data_dir: Path) -> Path | None:
-    for path in sorted(folder(data_dir).glob("collection-*.db"), reverse=True):
+def newest_good(data_dir: Path, chosen: str | Path | None = None) -> Path | None:
+    """The newest backup that's still good: on this PC, or in the folder you chose."""
+    places = [folder(data_dir)] + ([elsewhere(chosen)] if chosen else [])
+    found = []
+    for place in places:
+        try:
+            found += list(place.glob("collection-*.db"))
+        except OSError:
+            continue
+    for path in sorted(found, key=lambda p: p.name, reverse=True):
         if is_good(path):
             return path
     return None

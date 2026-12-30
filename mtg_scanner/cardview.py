@@ -100,7 +100,8 @@ class CardView(ctk.CTkFrame):
             self.oracle.configure(state="disabled")
         self.note = ctk.CTkLabel(self, text="", font=T.F(11), text_color=T.MUTED, anchor="w",
                                  justify="left", wraplength=wrap)
-        self.note.pack(fill="x", pady=(4, 0))
+        # (packed before the rules text, so when room is short the rules text gives way, not the note)
+        self.note.pack(side="bottom", fill="x", pady=(4, 0), **({"before": self.oracle} if self.oracle else {}))
 
     def set_roomy(self, roomy: bool) -> None:
         """In a small window, leave out the card's text box and the other markets' prices."""
@@ -108,7 +109,7 @@ class CardView(ctk.CTkFrame):
             return
         if roomy:
             self.other_prices.pack(fill="x", pady=(4, 0), after=self.prices)
-            self.oracle.pack(fill="both", expand=True, pady=(10, 0), before=self.note)
+            self.oracle.pack(fill="both", expand=True, pady=(10, 0), after=self.note)
         else:
             self.other_prices.pack_forget()
             self.oracle.pack_forget()
@@ -225,7 +226,7 @@ class CardView(ctk.CTkFrame):
                     self.remember_back(card["id"], back)
                 except Exception:  # nosec B110 - only a cache: we simply look it up again next time
                     pass
-            self.after(0, lambda: self._got_back(token, back))
+            T.from_thread(lambda: self._got_back(token, back))
         threading.Thread(target=work, daemon=True).start()
 
     def _got_back(self, token: int, back: str) -> None:
@@ -252,7 +253,7 @@ class CardView(ctk.CTkFrame):
                 p = self.scryfall.cached_image(url) or self.scryfall.image_path_for_url(url)
             except Exception:
                 p = None
-            self.after(0, lambda: self._back_loaded(p, other, token))
+            T.from_thread(lambda: self._back_loaded(p, other, token))
         threading.Thread(target=work, daemon=True).start()
 
     def _back_loaded(self, path, side: int, token: int) -> None:
@@ -342,7 +343,7 @@ class CardView(ctk.CTkFrame):
                 p = self.scryfall.image_path_for_url(url)
             except Exception:
                 p = None
-            self.after(0, lambda: self._set_image(p, token) if p else
+            T.from_thread(lambda: self._set_image(p, token) if p else
                        (token == self._token and self.image.configure(text="Image unavailable")))
         threading.Thread(target=work, daemon=True).start()
 

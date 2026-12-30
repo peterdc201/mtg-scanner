@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from . import csv_import
+from . import csv_export, csv_import
 from . import theme as T
 from .cardview import CardView
 from .price_chart import PriceChart
@@ -21,6 +21,16 @@ ALL = "All binders"
 ANY_TAG = "Any tag"
 ADD_COPIES, REMOVE_COPIES, SET_COPIES = "Add copies", "Remove copies", "Set number owned to"
 NEW_BINDER = "+ New binder…"
+
+
+RISING, FALLING = "rising", "falling"         # sorts by the price change over CHANGE_DAYS
+CHANGE_DAYS = 7
+
+
+def _pct(pct: float | None) -> str:
+    if pct is None or abs(pct) < 0.5:
+        return "" if pct is None else "0%"
+    return f"{'+' if pct > 0 else '−'}{abs(pct):.0f}%"
 
 
 def _cards(n: int) -> str:
@@ -81,7 +91,7 @@ class CollectionTab(ctk.CTkFrame):
         self.tag_menu.pack(side="left")
         T.section(tools, "Sort").pack(side="left", padx=(14, 6))
         self.sort = tk.StringVar(value="name")
-        T.option_menu(tools, ["name", "added", "set", "value", "color", "type"], self.sort,
+        T.option_menu(tools, ["name", "added", "set", "value", "color", "type", RISING, FALLING], self.sort,
                       command=lambda _: self.refresh(), width=110).pack(side="left")
 
         self.table = T.Table(body, [
@@ -89,8 +99,8 @@ class CollectionTab(ctk.CTkFrame):
             ("type", "Type", 170, "w", True), ("set", "Set", 52, "center", False),
             ("num", "#", 48, "center", False), ("foil", "Foil", 44, "center", False),
             ("cond", "Cond.", 54, "center", False), ("binder", "Binder", 100, "w", False),
-            ("decks", "In decks", 70, "center", False), ("price", app.prices.code, 66, "e", False)], multi=True,
-            optional=("type",))
+            ("decks", "In decks", 70, "center", False), ("price", app.prices.code, 66, "e", False),
+            ("change", "7 days", 62, "e", False)], multi=True, optional=("type",))
         self.table.pack(fill="both", expand=True)
         self.table.on_select(self.on_select)
         tree = self.table.tree
@@ -166,13 +176,25 @@ class CollectionTab(ctk.CTkFrame):
         tag = None if self.tag.get() == ANY_TAG else self.tag.get().split("  (")[0]
         counts = dict(self.col.tag_counts(bid))
         self.tag_menu.configure(values=[ANY_TAG] + [f"{t}  ({counts[t]})" if t in counts else t for t in ALL_TAGS])
-        for r in self.col.list(self.search.get().strip(), self.sort.get(), bid, tag):
+        sort = self.sort.get()
+        rows = self.col.list(self.search.get().strip(), "value" if sort in (RISING, FALLING) else sort, bid, tag)
+        changes = self.col.price_changes(CHANGE_DAYS)
+        flag = self.app.settings.get("price_flag") or 0          # Settings → Prices: flag big moves (0: off)
+
+        def change(r):
+            c = changes.get((r["scryfall_id"], bool(r["foil"])))
+            return c[2] if c else None
+        if sort in (RISING, FALLING):     # the biggest moves first (cards without a change yet: last)
+            rows = sorted(rows, key=lambda r: (change(r) is None, -(change(r) or 0) if sort == RISING
+                                               else (change(r) or 0)))
+        for r in rows:
             price = self.app.prices.number(r["unit_price"])
             in_decks = r["in_decks"] or 0
+            pct = change(r)
+            tags = ("ok" if pct > 0 else "bad",) if pct is not None and flag and abs(pct) >= flag else ()
             self.table.add(r["id"], (r["quantity"], r["name"], r["type_line"] or "", r["set_code"],
                                      r["collector_number"], "✦" if r["foil"] else "", r["condition"],
-                                     r["binder"], in_decks or "", price),
-                           )
+                                     r["binder"], in_decks or "", price, _pct(pct)), tags)
         if keep:
             self.table.select(keep)
         uniq, total, value = self.col.totals(bid)
@@ -266,9 +288,10 @@ class CollectionTab(ctk.CTkFrame):
             if not messagebox.askyesno("Remove", f"That leaves 0 of {what}, which removes "
                                        f"{'it' if len(gone) == 1 else 'them'} from your collection. Continue?"):
                 return
-        for r, q in zip(rows, new):
-            if q != r["quantity"]:
-                self.col.set_quantity(r["id"], q)
+        with self.col.step(f"the quantity of {self._what(rows)}"):
+            for r, q in zip(rows, new):
+                if q != r["quantity"]:
+                    self.col.set_quantity(r["id"], q)
         self.app.data_changed()
         still = [str(r["id"]) for r, q in zip(rows, new) if q > 0]
         if still:
@@ -278,6 +301,10 @@ class CollectionTab(ctk.CTkFrame):
             self.preview.clear()
             self.chart_card = None
 
+    @staticmethod
+    def _what(rows) -> str:
+        return rows[0]["name"].split(" // ")[0] if len(rows) == 1 else f"{len(rows)} cards"
+
     def remove(self) -> None:
         rows = self._selected_rows()
         if not rows:
@@ -285,18 +312,21 @@ class CollectionTab(ctk.CTkFrame):
         what = (f"all {rows[0]['quantity']}× {rows[0]['name']}" if len(rows) == 1
                 else f"these {len(rows)} cards ({sum(r['quantity'] for r in rows)} copies)")
         if messagebox.askyesno("Remove", f"Remove {what} from your collection?"):
-            for r in rows:
-                self.col.delete(r["id"])
+            with self.col.step(f"removing {self._what(rows)}"):
+                for r in rows:
+                    self.col.delete(r["id"])
             self.preview.clear()
             self.chart_card = None
             self.app.data_changed()
 
     def set_condition(self, cond: str) -> None:
         changed = False
-        for row in self._selected_rows():
-            if row["condition"] != cond:
-                self.col.set_condition(row["id"], cond)
-                changed = True
+        rows = self._selected_rows()
+        with self.col.step(f"the condition of {self._what(rows)}"):
+            for row in rows:
+                if row["condition"] != cond:
+                    self.col.set_condition(row["id"], cond)
+                    changed = True
         if changed:
             self.app.data_changed()
 
@@ -339,11 +369,12 @@ class CollectionTab(ctk.CTkFrame):
         if bid is None:
             return
         moved = 0
-        for r in rows:
-            if r["binder_id"] != bid:
-                n = quantity or r["quantity"]
-                self.col.move(r["id"], bid, n)
-                moved += n
+        with self.col.step(f"moving {self._what(rows)} to {binder_name}"):
+            for r in rows:
+                if r["binder_id"] != bid:
+                    n = quantity or r["quantity"]
+                    self.col.move(r["id"], bid, n)
+                    moved += n
         self.app.data_changed()
         if moved:
             self._flash(f"✓ Moved {moved} {'copy' if moved == 1 else 'copies'} to {binder_name}")
@@ -532,7 +563,7 @@ class CollectionTab(ctk.CTkFrame):
             self.app.settings["prices_updated"] = date.today().isoformat()
             self.app._save_settings()
             self.app.data_changed(retag=False)
-            self.app.set_status(f"Updated {n} prices.", "ok")
+            self.app.set_status(f"Updated {n} prices." + self.moves_note(), "ok")
 
         def failed(msg):
             self._updating_prices = False
@@ -545,10 +576,27 @@ class CollectionTab(ctk.CTkFrame):
             try:
                 n = self.col.update_prices(self.app.scryfall, progress=lambda i, t: self.after(
                     0, lambda: self.app.set_status(f"Updating prices {i}/{t}…", "busy")))
-                self.after(0, lambda: finished(n))
+                T.from_thread(lambda: finished(n))
             except Exception as e:
-                self.after(0, lambda msg=str(e): failed(msg))
+                T.from_thread(lambda msg=str(e): failed(msg))
         threading.Thread(target=work, daemon=True).start()
+
+    def moves_note(self) -> str:
+        """" 3 cards moved more than 20% this week (sort by rising / falling)." when flagging is on."""
+        flag = self.app.settings.get("price_flag") or 0
+        if not flag:
+            return ""
+        up = down = 0
+        for _, _, pct in self.col.price_changes(CHANGE_DAYS).values():
+            if pct >= flag:
+                up += 1
+            elif pct <= -flag:
+                down += 1
+        if not up and not down:
+            return ""
+        parts = [f"{up} up" if up else "", f"{down} down" if down else ""]
+        return (f" {up + down} {'card' if up + down == 1 else 'cards'} moved more than {flag}% this week "
+                f"({', '.join(p for p in parts if p)}): sort the collection by rising or falling.")
 
     def retag(self) -> None:
         if messagebox.askyesno("Re-check tags", "Ask Scryfall again for every card's tags?\n"
@@ -557,13 +605,31 @@ class CollectionTab(ctk.CTkFrame):
             self.app.start_tagging()
 
     def export_csv(self) -> None:
-        name = self.binder.get().replace(" ", "_").lower()
+        """Export for another app, in that app's own CSV layout. The app the collection was last
+        imported from comes first."""
+        names = [f.name for f in csv_export.FORMATS]
+        last = self.app.settings.get("export_format")
+        got = T.form_dialog(self.app.root, "Export the collection", [
+            {"key": "fmt", "label": "For which app", "kind": "choice", "options": names,
+             "default": last if last in names else names[0]}], ok_text="Export…")
+        if not got:
+            return
+        fmt = csv_export.BY_NAME[got["fmt"]]
+        binder = self.binder.get()
+        name = "all" if self.current_binder() is None else binder.replace(" ", "_").lower()
         path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")],
-                                            initialfile=f"mtg_{name}.csv")
-        if path:
-            self.col.export_csv(Path(path), self.current_binder())
-            messagebox.showinfo("Export", f"Saved {path}\n\nIt's in ManaBox's CSV format, which Moxfield, Archidekt, "
-                                "Deckbox and most other collection sites can import.")
+                                            initialfile=f"mtg_{name}_{fmt.name.replace(' ', '_').lower()}.csv")
+        if not path:
+            return
+        try:
+            n = self.col.export_csv(Path(path), self.current_binder(), fmt.name)
+        except OSError as e:
+            messagebox.showerror("Export", f"Couldn't save {path}:\n{e.strerror or e}")
+            return
+        self.app.settings["export_format"] = fmt.name
+        self.app._save_settings()
+        messagebox.showinfo("Export", f"Saved {n:,} cards for {fmt.name}:\n{path}"
+                            + (f"\n\n{fmt.note}" if fmt.note else ""))
 
     # ---------------------------------------------------------------- import
     def import_csv(self) -> None:
@@ -647,7 +713,7 @@ class ImportWindow(ctk.CTkToplevel):
             if self.winfo_exists():
                 fn()
         try:
-            self.after(0, safe)
+            T.from_thread(safe)
         except (tk.TclError, RuntimeError):
             pass
 
@@ -672,9 +738,17 @@ class ImportWindow(ctk.CTkToplevel):
             except Exception as e:
                 self._ui(lambda msg=str(e): self._failed(msg))
                 return
-            self.tab.after(0, lambda: (app.data_changed(), app.set_status(f"Imported {added:,} cards.", "ok")))
+            T.from_thread(lambda: (app.data_changed(), app.set_status(f"Imported {added:,} cards.", "ok"),
+                                       self._remember_format()))
             self._ui(lambda: self._done(added, missing))
         threading.Thread(target=work, daemon=True).start()
+
+    def _remember_format(self) -> None:
+        """Exporting later offers the app this came from first (to send it back there)."""
+        fmt = csv_export.FROM_IMPORT.get(self.parsed.kind)
+        if fmt:
+            self.tab.app.settings["export_format"] = fmt
+            self.tab.app._save_settings()
 
     def _failed(self, msg: str) -> None:
         self.go.configure(state="normal")

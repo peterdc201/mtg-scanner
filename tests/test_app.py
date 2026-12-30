@@ -188,3 +188,19 @@ def test_update_window_needs_no_key(app, server, monkeypatch):
     assert win.main_btn.cget("state") == "normal"
     assert not any("Authorization" in r[3] for r in gh.requests)
     win.close()
+
+
+def test_a_failed_button_press_is_said(app, monkeypatch):
+    import sqlite3
+
+    def full(*a, **k):
+        raise sqlite3.OperationalError("database or disk is full")
+    monkeypatch.setattr(app.collection, "add", full)
+    app.current_card = dict(CARD)
+    app.root.after(0, app.add_btn.cget("command"))      # (as a click runs it: through the window)
+    pump(app.root, 0.3)
+    assert "disk is full" in app.status_text.cget("text")
+    assert "disk is full" in app.activity.cget("text")      # (seen on the other tabs too)
+    import conftest
+    assert [t for t, _, _ in conftest._errors] == [sqlite3.OperationalError]   # (and still logged)
+    conftest._errors.clear()                                 # (expected here: not a test failure)

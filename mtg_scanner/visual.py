@@ -197,11 +197,31 @@ class VisualIndex:
     """Fingerprints of card pictures, stored in visual_index.db next to the collection."""
 
     def __init__(self, path: Path):
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.executescript(SCHEMA)
+        try:
+            self.db = self._open(path)
+        except sqlite3.DatabaseError:
+            # damaged (e.g. the PC went off while it was being written): it can always be built
+            # again, so it's put aside and the app starts with an empty one
+            path = Path(path)
+            try:
+                path.replace(path.with_name(path.stem + "-damaged" + path.suffix))
+            except OSError:
+                path.unlink(missing_ok=True)
+            self.db = self._open(path)
         self.lock = threading.RLock()
         self._arrays = None
         self._loaded_count = -1
+
+    @staticmethod
+    def _open(path) -> sqlite3.Connection:
+        db = sqlite3.connect(str(path), check_same_thread=False)
+        try:
+            db.executescript(SCHEMA)
+            db.execute("SELECT COUNT(*) FROM arts").fetchone()
+        except sqlite3.DatabaseError:
+            db.close()
+            raise
+        return db
 
     def count(self) -> int:
         with self.lock:

@@ -140,6 +140,9 @@ Click **⚙** at the top (next to the tabs):
 - **Use the AI when the picture can't tell:** on by default. Switch it off to recognise cards by picture matching only (it needs the picture index; see *Picture matching*). Cards the picture can't match are then reported as not recognised, so you can add them with *Add by name…*. The AI isn't loaded in the background while it's off.
 - **Detect foils automatically:** on by default. Switch it off and the scan never turns *Foil* on by itself (neither the picture's sheen check nor the AI): you decide with the *Foil* switch. Printings that were only ever made in foil are still marked foil, from Scryfall's card data.
 - **Update prices once a day:** on by default. When the app starts, it refreshes every card's price in the background once a day, which is what fills the price history graph.
+- **Backups:** see *Your data is safe* below.
+- **Colour cards whose price moved more than …:** *Off*, 10 %, 20 %, 30 %, 50 % or 100 % in a week (see *Collection*).
+- **Keyboard shortcuts…:** every key the app knows: **Space** scan, **Enter** add, **Ctrl+Z** undo, **Ctrl+1/2/3** the tabs, **Ctrl+F** search, **Delete** remove, and more.
 - **Show advanced settings:** off by default. Tick it to get controls for cheaper webcams, picture upscaling and zoom (see below). Untick it and everything goes back to how the app normally works; your choices are kept for next time.
 
 #### Advanced settings (for cheaper webcams)
@@ -194,10 +197,12 @@ The app has three tabs: **Scan**, **Collection** and **Decks**.
 | Scan | Hold a card steady. It scans by itself; press **Space** to scan right away. |
 | Choose the binder | Pick it under **Adding to** on the right, or make a new one with **+ Binder**. |
 | Add | **Enter** or *Add to collection*. The *Condition* and *Foil* settings apply. |
-| Wrong printing | *Other printing* lists every printing on Scryfall. Its **Language** menu picks a German, Japanese, etc. printing. |
+| Wrong printing | Under the card, **Set** buttons show its other printings, the ones with the same artwork first: one click switches. *Other printing* lists every printing on Scryfall; its **Language** menu picks a German, Japanese, etc. printing. The lists are kept on your PC for 3 days, so they show at once (and offline). |
+| Already have it? | Under the card: *You have 3: Main 2, Trade 1 · 1 of this printing*, or *Not in your collection yet*. |
+| Look back | **History** (next to *Scan list* and *Recently added*) lists the last 300 cards scanned, with the camera's photo of each and how it was found. Pick one to see the card again, add it or choose another printing. |
 | Phone as camera | Pick **📱 Phone camera…** in the Camera menu and type the address your phone's camera app shows (see below). |
 | Add without camera | *Add by name…* |
-| Mistake | *Undo last* (under *Recently added*) removes the most recently added card. |
+| Mistake | **Ctrl+Z** (⌘Z on a Mac) or **Undo** (under *Recently added*) takes back the last change to the collection: a card added, removed, moved, its quantity or condition, a binder made, renamed or deleted, a whole import. Up to 20 changes, one at a time, until the app is closed. Prices aren't changed back. |
 
 The camera only scans while the Scan tab is open, so cards on the table won't get scanned while you're building decks.
 
@@ -246,7 +251,8 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
 - **How many you own:** **−** / **+** change every selected card by one copy. **Quantity…** (also in the right-click menu) lets you *add* or *remove* any number of copies, or *set* the exact number you own. It works on one card or a whole selection. If a card would drop to 0, it asks before removing it.
 - **Import CSV:** brings in a collection from another app. It reads exports from ManaBox, Moxfield, Deckbox, Dragon Shield, TCGplayer, Archidekt and Delver Lens, this app's own export, and most hand-made spreadsheets with a *Name* column (commas, semicolons or tabs). It shows what it found first: how many cards, the binders in the file and any wish-list rows it left out. Then choose *Binders from the file* (they're created if needed) or one of your binders. Cards are matched on Scryfall by Scryfall ID, then set + number, then name, so the exact printing, language, foil and condition come across. Anything Scryfall couldn't find is listed at the end.
 - **Price history graph:** the bottom-right corner shows how the value of the binder you're looking at has moved, with the change over the period (▲ up / ▼ down). It counts the cards you have now, so adding cards doesn't move the line; only price changes do. Select a card and the graph shows that card's price instead (its foil price for a foil); **✕** goes back to the binder. Pick **1M**, **3M**, **1Y** or **All**, and move the mouse over the line to read any day's value. Prices are saved once a day, so the line grows from the day you install this version. History is kept for three years.
-- **Prices and export:** *Update prices* refreshes every price from Scryfall. *Export CSV* saves the current binder (or every binder, on *All binders*) in ManaBox's CSV layout. Moxfield, Archidekt, Deckbox, Dragon Shield, TCGplayer and most other collection sites can import that. Each card carries its Scryfall ID, so the exact printing comes across. The *Purchase price* column holds today's price from the market you chose (left empty for Cardhoarder tix).
+- **Prices:** *Update prices* refreshes every price from Scryfall. The **7 days** column shows how much each card's price moved since about a week ago (click its heading to sort the biggest risers or fallers to the top), and the status line says how many rose or fell. In ⚙ Settings, *Colour cards whose price moved more than …* colours those rows green or red.
+- **Export CSV:** saves the current binder (or every binder, on *All binders*) in the CSV layout of the app you'll import it into: **ManaBox, Moxfield, Archidekt, Deckbox, TCGplayer, Dragon Shield, MTGGoldfish or TopDecked**. Each follows that app's own rules: its column names, its condition words (*Near Mint* / *NM* / *M*…), language names, foil words, and for Deckbox its set names. If you imported a collection from one of them, that's the format offered first; the app remembers what you picked last. Formats with a Scryfall ID column carry it, so the exact printing comes across. ManaBox's *Purchase price* column holds today's price from the market you chose (left empty for Cardhoarder tix). (The layouts were checked against real exports collected by the open-source [MtgCsvHelper](https://github.com/StepKie/MtgCsvHelper) project, Apache-2.0, whose Deckbox set names the app uses.)
 
 ### Decks
 - **+ New deck:** give it a name and format. Commander decks aim for 100 cards, other formats for 60.
@@ -263,7 +269,7 @@ The scan list is saved as you go, so closing the app (or a crash) doesn't lose i
   - **✗ Missing**: you don't own it.
   - **Basic land**: never counted as missing.
 - **Built** switch: when it's on, the deck **reserves** its cards, so they stop counting as free for other decks. Turn it off for deck ideas you haven't put together yet.
-- **Missing cards:** a shopping list with the total cost, which you can copy or save, ready to paste into a store's mass-entry box.
+- **Missing cards:** a shopping list with the total cost, which you can copy or save. **Cardmarket wants** copies it in Cardmarket's layout and opens your *Wants* lists there: make or open a list, press *Add decklist* and paste. **TCGplayer** copies it and opens TCGplayer's *Mass Entry* page: paste it there.
 - **Export:** saves the decklist as text.
 
 Decks match cards **by name**: any printing you own counts.
@@ -333,6 +339,7 @@ The app uses your webcam's highest resolution (up to 1080p). The first time you 
 
 ### Your data is safe
 - **Daily backups:** once a day the app copies your collection to the `backups` folder in its data folder (`%USERPROFILE%\.mtg_scanner` on Windows, `~/.mtg_scanner` elsewhere). The last 7 days are kept.
+- **Backups somewhere else too:** in ⚙ Settings → *Backups*, **Choose folder…** (a USB stick, or a OneDrive, Google Drive or Dropbox folder) and the daily copy also goes into a folder *MTG Card Scanner backups* there; the last 14 days are kept. **Back up now** makes one straight away. If the folder can't be reached (the stick is out), the status line says so and it tries again the next time the app starts. A damaged collection can be put back from either place.
 - **If the collection file is ever damaged** (for example by a power cut mid-save), the app says so when it starts and offers to put back the newest good backup. The damaged file is renamed and kept, never deleted.
 - **If something goes wrong:** the app carries on scanning, and the details go into `error.log` in the same folder. Send that file along if you report a problem.
 
@@ -351,7 +358,11 @@ mtg_scanner/
   price_chart.py the price history graph in the Collection tab
   sounds.py      scan sounds (made on the fly, no sound files shipped)
   updater.py     checks GitHub, downloads new versions (ready-made program or code)
-  crashlog.py, backups.py           error.log, daily collection backups
+  crashlog.py, backups.py           error.log, daily collection backups (also to a folder you choose)
+  csv_export.py, deckbox_sets.py    CSV export in each app's layout; Deckbox's set names
+  undo.py        the last 20 changes to the collection, for Ctrl+Z
+  history.py     the scan history (last 300 scans, with photos)
+  shortcuts.py   the keyboard shortcuts listed in Settings
   update_window.py  the ⟳ button and the App updates window
   settings_window.py  the ⚙ Settings window (colour, scanning: sounds, AI, foils; daily prices)
   prices.py      price markets (TCGplayer, Cardmarket, Cardhoarder) and currency conversion

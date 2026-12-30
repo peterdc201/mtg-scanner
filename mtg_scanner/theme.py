@@ -1,6 +1,8 @@
 """Colours, fonts and small helpers shared by every tab."""
 from __future__ import annotations
 
+import queue
+import sys
 import tkinter as tk
 import tkinter.font
 from tkinter import ttk
@@ -89,6 +91,31 @@ def panel(master, **kw) -> ctk.CTkFrame:
     return ctk.CTkFrame(master, fg_color=PANEL, corner_radius=RADIUS + 2, border_width=0, **kw)
 
 
+_jobs: "queue.Queue" = queue.Queue()
+
+
+def from_thread(fn) -> None:
+    """Run fn on the window's thread, soon. For background jobs: tkinter refuses calls from another
+    thread while the window is busy for more than a second, and the job's result would be lost.
+    The app's camera loop runs these every 30 ms (run_thread_jobs)."""
+    _jobs.put(fn)
+
+
+def run_thread_jobs(failed, limit: int = 50) -> None:
+    for _ in range(limit):
+        try:
+            fn = _jobs.get_nowait()
+        except queue.Empty:
+            return
+        try:
+            fn()
+        except tk.TclError as e:
+            if "invalid command name" not in str(e) and "bad window path" not in str(e):
+                failed(*sys.exc_info())      # (a widget closed meanwhile: nothing left to show it in)
+        except Exception:
+            failed(*sys.exc_info())
+
+
 def button(master, text, command, primary=False, danger=False, **kw) -> ctk.CTkButton:
     if primary:
         style = dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ACCENT_TEXT)
@@ -99,6 +126,14 @@ def button(master, text, command, primary=False, danger=False, **kw) -> ctk.CTkB
     kw.setdefault("height", 34)
     return ctk.CTkButton(master, text=text, command=command, corner_radius=RADIUS,
                          font=F(13, "bold" if primary else "normal"), **style, **kw)
+
+
+def small_button(master, text, command, selected=False) -> ctk.CTkButton:
+    """A small button for a short word (a set code): the selected one stands out."""
+    return ctk.CTkButton(master, text=text, command=command, corner_radius=RADIUS, height=26,
+                         width=max(34, len(text) * 8 + 14), font=F(11, "bold" if selected else "normal"),
+                         fg_color=SELECTED if selected else SURFACE, hover_color=SELECTED_HOVER,
+                         text_color=TEXT if selected else MUTED, border_width=0)
 
 
 def section(master, text) -> ctk.CTkLabel:

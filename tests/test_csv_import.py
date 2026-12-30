@@ -73,7 +73,7 @@ def test_moxfield_and_deckbox(tmp_path):
         '"Collector Number","Alter","Proxy","Purchase Price"\n'
         '"3","0","Lightning Bolt","m11","Near Mint","English","","","2025-01-01","149","False","False",""\n'
         '"1","0","Agadeem\'s Awakening","znr","Lightly Played","German","foil","","2025-01-01","","False","False",""\n'))
-    assert pf.kind == "Moxfield or Deckbox"
+    assert pf.kind == "Moxfield"
     assert pf.rows[0].number == "149" and pf.rows[0].qty == 3
     assert pf.rows[1].lang == "de" and pf.rows[1].foil and pf.rows[1].condition == "LP"
     pf = C.read_csv(write(tmp_path, "deckbox.csv",

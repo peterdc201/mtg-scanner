@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .deckbox_sets import DECKBOX_SETS
 from .scryfall import LANGUAGE_CODES, has_prices as _has_prices, with_english_prices
 
 MAX_BYTES = 25 * 1024 * 1024
@@ -28,7 +29,7 @@ _NUMBER = re.compile(r"^[A-Za-z0-9★\-]{1,10}$")
 COLUMNS = {
     "qty": ["quantity", "count", "qty", "amount", "havecount", "totalqty", "anzahl", "menge", "quantite", "cantidad", "quantita"],
     "name": ["simplename", "name", "cardname", "card", "productname", "cardtitle", "nom", "nombre", "nome", "kartenname"],
-    "set": ["setcode", "edition", "editioncode", "set", "expansioncode", "expansion"],
+    "set": ["setcode", "editioncode", "edition", "setid", "set", "expansioncode", "expansion"],
     "set_name": ["setname", "editionname", "expansionname"],
     "number": ["collectornumber", "cardnumber", "number", "collectorsnumber", "collector", "no", "nummer", "numero", "nr"],
     "scryfall_id": ["scryfallid", "scryfalluuid", "scryfallcardid"],
@@ -82,11 +83,21 @@ def _kind(keys: set[str]) -> str:
     if "manaboxid" in keys:
         return "ManaBox"
     if "tradelistcount" in keys and "edition" in keys:
+        if keys & {"lastmodified", "alter", "proxy"}:
+            return "Moxfield"
+        if keys & {"cardnumber", "myprice", "signed", "editioncode", "textless"}:
+            return "Deckbox"
         return "Moxfield or Deckbox"
     if "foldername" in keys:
         return "Dragon Shield"
     if "simplename" in keys or ("productid" in keys and "sku" in keys):
         return "TCGplayer"
+    if "editioncode" in keys and "finish" in keys:
+        return "Archidekt"
+    if "setid" in keys and "card" in keys:
+        return "MTGGoldfish"
+    if "acquireddate" in keys or "acquiredprice" in keys:
+        return "TopDecked"
     if "scryfallid" in keys:
         return "Scryfall-based"
     return "CSV"
@@ -104,7 +115,7 @@ def condition_code(text: str, kind: str = "") -> str:
     if t in ("mp", "moderatelyplayed", "good", "gd", "lightplayed"):    # Cardmarket "light played" = TCG MP
         return "MP"
     if t == "played":            # Cardmarket's Played is heavily played; Deckbox's is moderately
-        return "HP" if kind == "ManaBox" else "MP"
+        return "HP" if kind in ("ManaBox", "Dragon Shield") else "MP"
     if t in ("hp", "heavilyplayed", "pl"):
         return "HP"
     if t in ("dmg", "d", "damaged", "poor", "po"):
@@ -217,6 +228,8 @@ def resolve(parsed: ParsedFile, scryfall, progress=None) -> tuple[list[tuple[Row
             set_codes = {s["name"].lower(): s["code"] for s in data.get("data", [])}
         except Exception:  # nosec B110 - set names are only a help; names alone still work
             set_codes = {}
+        # Deckbox's own names for some sets
+        set_codes.update({name.lower(): code for code, name in DECKBOX_SETS.items()})
 
     def ident(r: Row):
         code = r.set_code or set_codes.get(r.set_name.lower(), "")

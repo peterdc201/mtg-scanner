@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import sys
 import tkinter as tk
+from tkinter import filedialog
 
 import customtkinter as ctk
 
 from . import theme as T
+from .shortcuts import SHORTCUTS
 from .camera import CONTROLS, MAX_ZOOM, control_range
+
+
+FLAG_OFF = "off"
+FLAG_CHOICES = [FLAG_OFF, "10%", "20%", "30%", "50%", "100%"]
 
 
 class SettingsWindow:
@@ -57,10 +63,30 @@ class SettingsWindow:
         T.switch(body, "Shut down the local AI (Ollama) when I close the scanner", app.close_ai,
                  app._close_ai_changed).pack(anchor="w")
 
+        T.section(body, "Backups").pack(anchor="w", pady=(20, 6))
+        brow = ctk.CTkFrame(body, fg_color="transparent")
+        brow.pack(fill="x")
+        self.backup_label = ctk.CTkLabel(brow, text="", font=T.F(13), text_color=T.TEXT, anchor="w",
+                                         justify="left", wraplength=330)
+        self.backup_label.pack(side="left", fill="x", expand=True)
+        T.button(brow, "Back up now", self._back_up_now, width=104).pack(side="right")
+        T.button(brow, "Choose folder…", self._choose_backup, width=120).pack(side="right", padx=6)
+        self.backup_clear = T.button(brow, "Only this PC", self._backup_here, width=100)
+        self._show_backup()
+
         T.section(body, "Prices").pack(anchor="w", pady=(20, 6))
         self.daily_var = tk.BooleanVar(value=app.settings.get("daily_prices", True))
         T.switch(body, "Update prices once a day (for the price history graph)", self.daily_var,
                  lambda: app.set_daily_prices(self.daily_var.get())).pack(anchor="w")
+        flag = ctk.CTkFrame(body, fg_color="transparent")
+        flag.pack(anchor="w", pady=(8, 0))
+        ctk.CTkLabel(flag, text="Colour cards whose price moved more than", font=T.F(13),
+                     text_color=T.TEXT).pack(side="left")
+        self.flag_var = tk.StringVar(value=FLAG_OFF if not app.settings.get("price_flag")
+                                     else f"{app.settings['price_flag']}%")
+        T.option_menu(flag, FLAG_CHOICES, self.flag_var, command=self._flag_changed, width=80).pack(side="left", padx=8)
+        ctk.CTkLabel(flag, text="in a week (green up, red down)", font=T.F(13),
+                     text_color=T.MUTED).pack(side="left")
 
         self.adv_var = tk.BooleanVar(value=bool(app.settings.get("advanced")))
         ctk.CTkCheckBox(body, text="Show advanced settings (webcam controls, picture upscaling)",
@@ -73,6 +99,7 @@ class SettingsWindow:
 
         bottom = self.bottom = ctk.CTkFrame(body, fg_color="transparent")
         bottom.pack(fill="x", pady=(20, 0))
+        T.button(bottom, "Keyboard shortcuts…", self.show_shortcuts, width=150).pack(side="left")
         if self.adv_var.get():
             self._build_advanced()
         T.button(bottom, "Close", self.win.destroy, width=90).pack(side="right")
@@ -102,6 +129,72 @@ class SettingsWindow:
         self._paint_swatches()
 
     # ------------------------------------------------------------- advanced
+    def show_shortcuts(self) -> None:
+        win = ctk.CTkToplevel(self.win)
+        win.title("Keyboard shortcuts")
+        win.configure(fg_color=T.BG)
+        win.resizable(False, False)
+        win.transient(self.win)
+        T.keep_on_screen(win)
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        T.title(body, "Keyboard shortcuts", 16).pack(anchor="w", pady=(0, 12))
+        keys = ctk.CTkFrame(body, fg_color="transparent")
+        keys.pack(fill="x")
+        for i, (key, what) in enumerate(SHORTCUTS):
+            ctk.CTkLabel(keys, text=key, font=T.F(12, "bold"), text_color=T.TEXT, anchor="w").grid(
+                row=i, column=0, sticky="w", padx=(0, 16), pady=1)
+            ctk.CTkLabel(keys, text=what, font=T.F(12), text_color=T.MUTED, anchor="w").grid(
+                row=i, column=1, sticky="w", pady=1)
+        T.button(body, "Close", win.destroy, width=90).pack(anchor="e", pady=(16, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        self.shortcuts_win = win
+
+    # ------------------------------------------------------------ backups
+    def _show_backup(self) -> None:
+        chosen = self.app.settings.get("backup_folder")
+        if chosen:
+            self.backup_label.configure(text=f"Every day on this PC, and in\n{chosen}", text_color=T.TEXT)
+            if not self.backup_clear.winfo_manager():
+                self.backup_clear.pack(side="right")
+        else:
+            self.backup_label.configure(text="Every day, only on this PC. Choose a folder to keep a copy on a "
+                                             "USB stick, OneDrive or Google Drive too.", text_color=T.MUTED)
+            self.backup_clear.pack_forget()
+
+    def _choose_backup(self) -> None:
+        path = filedialog.askdirectory(parent=self.win, title="Where should the backups go too?",
+                                       mustexist=True, initialdir=self.app.settings.get("backup_folder") or None)
+        if not path:
+            return
+        self.app.settings["backup_folder"] = path
+        self.app._save_settings()
+        self._show_backup()
+        self._back_up_now()
+
+    def _backup_here(self) -> None:
+        self.app.settings.pop("backup_folder", None)
+        self.app._save_settings()
+        self._show_backup()
+
+    def _back_up_now(self) -> None:
+        self.backup_label.configure(text="Backing up…", text_color=T.BUSY)
+
+        def done(ok, msg):
+            try:
+                if self.win.winfo_exists():
+                    self._show_backup()
+                    if not ok:
+                        self.backup_label.configure(text=msg, text_color=T.ERROR)
+            except tk.TclError:
+                pass
+        self.app.back_up_now(done)
+
+    def _flag_changed(self, choice: str) -> None:
+        self.app.settings["price_flag"] = 0 if choice == FLAG_OFF else int(choice.rstrip("%"))
+        self.app._save_settings()
+        self.app.pages["Collection"].refresh()
+
     def _toggle_advanced(self) -> None:
         on = bool(self.adv_var.get())
         self.app.set_advanced(on)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +29,6 @@ class ScanHistory:
         self.folder = Path(folder)
         self.index = self.folder / "history.jsonl"
         self._lock = threading.Lock()
-        self._n = 0
         self.entries: list[Scan] = self._load()
 
     def _load(self) -> list[Scan]:
@@ -61,8 +61,7 @@ class ScanHistory:
         with self._lock:
             try:
                 self.folder.mkdir(parents=True, exist_ok=True)
-                self._n += 1
-                sid = f"{int(time.time() * 1000)}-{self._n}"
+                sid = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
                 name = ""
                 if photo is not None and getattr(photo, "size", 0):
                     h, w = photo.shape[:2]
